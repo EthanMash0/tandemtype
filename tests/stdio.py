@@ -57,6 +57,10 @@ with daemon() as host, daemon() as guest:
     assert receive(host, "patch") == [1, 0, [[[0, 2], [0, 2], "🦀"]]]
     send(host, "applied", 1, 0, True)
     assert receive(guest, "synced") == [1, 1]
+    send(guest, "cursor", 1, [0, 6], None, True)
+    assert receive(host, "cursor") == [1, 0, [0, 6], None, True]
+    send(guest, "cursor", 1, [0, 2], None)
+    assert receive(host, "cursor") == [1, 0, [0, 2], None]
     send(host, "leave")
     receive(guest, "left")
     assert host.wait(timeout=3) == guest.wait(timeout=3) == 0

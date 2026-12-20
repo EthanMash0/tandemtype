@@ -72,13 +72,20 @@ async fn run(editor: &mut Editor) -> Result<()> {
             return Ok(());
         }
     };
-    editor.emit(json!(["connected", peer]))?;
-    Session::new(editor, host, stream).run().await
+    if editor.nvim && peer.insert_cursor {
+        editor.emit(json!(["connected", peer.name, true]))?;
+    } else {
+        editor.emit(json!(["connected", peer.name]))?;
+    }
+    Session::new(editor, host, stream, peer.insert_cursor)
+        .run()
+        .await
 }
 
 struct Session<'a> {
     editor: &'a mut Editor,
     host: bool,
+    insert_cursor: bool,
     docs: HashMap<Id, Document>,
     // While an editor patch is in flight, keep accepting local typing.
     // Pause consumption of ordered peer messages until accepted or retried.
@@ -88,7 +95,7 @@ struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    fn new(editor: &'a mut Editor, host: bool, stream: Connection) -> Self {
+    fn new(editor: &'a mut Editor, host: bool, stream: Connection, insert_cursor: bool) -> Self {
         let (mut rx, outgoing) = tokio::io::split(stream);
         let (tx, incoming) = mpsc::channel(16);
         // A partial frame must survive cancellation of select! branches.
@@ -110,6 +117,7 @@ impl<'a> Session<'a> {
         Self {
             editor,
             host,
+            insert_cursor,
             docs: HashMap::new(),
             proposal: None,
             incoming,
@@ -192,6 +200,7 @@ impl<'a> Session<'a> {
                 id,
                 point,
                 selection,
+                insert,
             } => {
                 let doc = self.doc(id)?;
                 let point = doc.project(&point)?;
@@ -204,8 +213,17 @@ impl<'a> Session<'a> {
                     None => None,
                 };
                 let generation = doc.generation;
-                self.editor
-                    .emit(json!(["cursor", id, generation, point, selection]))?;
+                let mut event = vec![
+                    json!("cursor"),
+                    json!(id),
+                    json!(generation),
+                    json!(point),
+                    json!(selection),
+                ];
+                if insert {
+                    event.push(json!(true));
+                }
+                self.editor.emit(Value::Array(event))?;
             }
             Message::Away => self.editor.emit(json!(["away"]))?,
             Message::Ping | Message::Leave => {}
@@ -268,11 +286,20 @@ impl<'a> Session<'a> {
                 Message::Ack { id, seen: doc.seen }
             }
             "cursor" => {
-                type Cursor = (String, Id, Point, Option<[Point; 2]>);
-                let (_, id, point, selection): Cursor = from_value(msg)?;
+                #[derive(serde::Deserialize)]
+                struct Cursor(
+                    String,
+                    Id,
+                    Point,
+                    Option<[Point; 2]>,
+                    #[serde(default)] bool,
+                );
+                let Cursor(_kind, id, point, selection, insert) = from_value(msg)?;
+                let insert = insert && self.insert_cursor;
                 let doc = self.doc(id)?;
                 Message::Cursor {
                     id,
+                    insert,
                     point: doc.anchor(point)?,
                     selection: match selection {
                         Some([a, b]) => Some([doc.anchor(a)?, doc.anchor(b)?]),

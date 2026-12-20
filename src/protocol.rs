@@ -41,6 +41,8 @@ pub enum Message {
         id: Id,
         point: StickyIndex,
         selection: Option<[StickyIndex; 2]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        insert: bool,
     },
     Away,
     Ping,

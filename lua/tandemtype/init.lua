@@ -50,6 +50,7 @@ local function finish(s, reason, failed)
     if s ~= active then return end
     active = nil
     presence.clear(s)
+    presence.restore_virtualedit(s)
     api.nvim_del_augroup_by_id(s.group)
     if pending(s) then
         reason = reason .. '. Some edits are unconfirmed. Keep your buffers.'
@@ -109,19 +110,22 @@ local function flush(s, doc)
     send(s, { 'bytes', doc.id, start, removed, text, batch.spans })
 end
 
+local function report_cursor(s)
+    if active ~= s or not s.peer or s.invalid then return end
+    local doc = s.buffers[api.nvim_get_current_buf()]
+    if doc then
+        flush(s, doc)
+        send(s, presence.local_cursor(doc, s.insert_cursor))
+    else
+        send(s, { 'away' })
+    end
+end
+
 local function cursor(s)
     if s.timer then return end
-    s.timer = true
-    vim.defer_fn(function()
-        s.timer = false
-        if active ~= s or not s.peer then return end
-        local doc = s.buffers[api.nvim_get_current_buf()]
-        if doc then
-            flush(s, doc)
-            send(s, presence.local_cursor(doc))
-        else
-            send(s, { 'away' })
-        end
+    s.timer = vim.defer_fn(function()
+        s.timer = nil
+        report_cursor(s)
     end, 25)
 end
 
@@ -148,7 +152,9 @@ local function attach(s, buf, id, label)
                     if active ~= s or s.invalid then return end
                     local ok, err = pcall(flush, s, doc)
                     if not ok then return abort(s, tostring(err)) end
-                    cursor(s)
+                    -- Send the insertion point alongside the edit instead
+                    -- of waiting for the cursor movement timer.
+                    if api.nvim_get_current_buf() == buf then report_cursor(s) end
                 end)
             end
             local batch = doc.batch
@@ -193,9 +199,21 @@ local function display(buf)
     end
 end
 
+local function detect_filetype(buf, label)
+    -- Give the guest's own detectors a basename and the actual buffer.
+    -- Never name the buffer, trigger BufRead, or evaluate modelines.
+    if label:find('[/\\:]') or label == '.' or label == '..' then return end
+    api.nvim_buf_call(buf, function()
+        if vim.bo[buf].filetype ~= '' then return end
+        local ft, on_detect = vim.filetype.match({ filename = label, buf = buf })
+        if ft then
+            if on_detect then on_detect(buf) end
+            vim.bo[buf].filetype = ft
+        end
+    end)
+end
+
 local function open(s, id, label, text)
-    -- Peer-provided labels are display data only. Never resolve a path
-    -- or overwrite an existing buffer, even when filenames match.
     local buf = api.nvim_create_buf(true, false)
     local bo = vim.bo[buf]
     bo.swapfile, bo.undofile, bo.modeline = false, false, false
@@ -207,6 +225,8 @@ local function open(s, id, label, text)
     api.nvim_buf_set_lines(buf, 0, -1, true, vim.split(text, '\n', { plain = true }))
     bo.undolevels = undo
     attach(s, buf, id, label)
+    local ok, err = pcall(detect_filetype, buf, label)
+    if not ok then notify('Filetype detection failed: ' .. tostring(err), vim.log.levels.WARN) end
     if vim.tbl_count(s.docs) == 1 then display(buf) end
     notify('Shared ' .. label .. '  (:TandemFiles)')
 end
@@ -242,6 +262,7 @@ local function handle(s, event)
         end
     elseif kind == 'connected' then
         s.peer, s.invite, s.code = event[2], nil, nil
+        s.insert_cursor = event[3] == true
         if s.host then
             assert(api.nvim_buf_get_name(s.first) == s.path, 'Original buffer changed while waiting')
             share(s, s.first)
@@ -256,19 +277,23 @@ local function handle(s, event)
     elseif kind == 'cursor' then
         local doc = s.docs[event[2]]
         if event[3] == doc.generation then
-            presence.draw(s, doc.buf, event[4], event[5])
+            presence.draw(s, doc.buf, event[4], event[5], event[6] == true)
             if s.follow and s.follow == api.nvim_get_current_win() and api.nvim_get_mode().mode == 'n' then
                 local ok = pcall(function()
                     if api.nvim_get_current_buf() ~= doc.buf then
                         api.nvim_win_set_buf(s.follow, doc.buf)
                     end
-                    api.nvim_win_set_cursor(s.follow, { event[4][1] + 1, event[4][2] })
+                    presence.move(s, s.follow, event[4])
                 end)
-                if not ok then s.follow = nil end
+                if not ok then
+                    s.follow = nil
+                    presence.restore_virtualedit(s)
+                end
             end
         end
     elseif kind == 'away' then
         presence.clear(s)
+        presence.restore_virtualedit(s)
     elseif kind == 'left' then
         finish(s, 'Peer left')
     elseif kind == 'error' then
@@ -301,10 +326,23 @@ local function start(host, arg)
     active = s
     s.group = api.nvim_create_augroup('TandemSession', { clear = true })
     api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'BufEnter', 'ModeChanged' }, {
-        group = s.group, callback = function() cursor(s) end,
+        group = s.group, callback = function()
+            presence.refresh_caret(s)
+            cursor(s)
+        end,
     })
-    api.nvim_create_autocmd({ 'WinLeave', 'InsertEnter' }, {
-        group = s.group, callback = function() s.follow = nil end,
+    api.nvim_create_autocmd({ 'BufLeave', 'WinLeave', 'InsertEnter' }, {
+        group = s.group, callback = function(ev)
+            if ev.event ~= 'BufLeave' then s.follow = nil end
+            presence.restore_virtualedit(s)
+        end,
+    })
+    api.nvim_create_autocmd('CursorMoved', {
+        group = s.group, callback = function()
+            if s.virtualedit and not s.follow and vim.fn.col('.') ~= vim.fn.col('$') then
+                presence.restore_virtualedit(s)
+            end
+        end,
     })
     presence.colors()
     api.nvim_create_autocmd('ColorScheme', { group = s.group, callback = presence.colors })
@@ -353,13 +391,14 @@ function M.jump()
     local point = s and presence.position(s)
     assert(point and #point == 2, 'Peer is outside the shared buffers')
     display(s.remote)
-    api.nvim_win_set_cursor(0, { point[1] + 1, point[2] })
+    presence.move(s, api.nvim_get_current_win(), point)
 end
 
 function M.follow()
     local s = assert(active, 'No session')
     if s.follow then
         s.follow = nil
+        presence.restore_virtualedit(s)
         notify('Stopped following')
     else
         M.jump()

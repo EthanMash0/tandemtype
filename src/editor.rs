@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 use tokio::sync::mpsc;
 
 pub struct Editor {
-    nvim: bool,
+    pub nvim: bool,
     pub channel: u64,
     input: mpsc::Receiver<Result<Value>>,
 }

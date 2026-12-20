@@ -41,7 +41,7 @@ require('tandemtype').setup({
 })
 ```
 
-The plugin looks for its own release build, then its debug build, then `tandemtype` on PATH. Set `cmd` to override the executable. The plugin installs no key mappings. Customize `TandemCursor`, `TandemName` and `TandemSelection` through your colorscheme.
+The plugin looks for its own release build, then its debug build, then `tandemtype` on PATH. Set `cmd` to override the executable. The plugin installs no key mappings. Customize `TandemCursor`, `TandemInsert`, `TandemName` and `TandemSelection` through your colorscheme.
 
 ## Try it locally
 
@@ -60,6 +60,12 @@ Use `:TandemInvite!` to copy the full invitation and share it privately with you
 The six-digit shortcut works only for loopback hosts sharing a private runtime directory. The host keeps the full invitation in a locked, owner-only file there until the guest connects or the host cancels. An abrupt exit may leave a stale file, which the guest rejects.
 
 Anyone holding the invitation can take the guest slot. Use this with people you trust to edit your code. The listener closes after one guest connects. There is no discovery service, relay or NAT traversal.
+
+## Highlighting and cursors
+
+Guest buffers use the shared filename and contents for local filetype detection. Your own `FileType` hooks, syntax settings and installed Tree-sitter parsers determine the highlighting. For an unrecognized file, set the type in the guest buffer with a command such as `:setlocal filetype=lua`.
+
+In Normal mode, the peer cursor highlights the character under it. In Insert mode, a thin caret marks the gap where the next character will go. It occupies one display cell without changing the text. When the caret and your cursor overlap on a character, your cursor marks the shared position. Jump and Follow temporarily allow the cursor just past the end of a line. Both peers need an updated plugin and daemon to show Insert mode.
 
 ## Commands
 
@@ -80,7 +86,7 @@ Anyone holding the invitation can take the guest slot. Use this with people you 
 ## File safety and current limits
 
 - The host controls writes. The daemon exchanges text, never opens a peer-supplied path and never writes the shared files. Your own editor plugins, including autosave or formatters, still run.
-- Guest copies are unnamed, with swap, modelines and persistent undo disabled. Use `:saveas local-copy.txt` to keep a local copy. Set a filetype manually if desired. The peer's label is available as `b:tandemtype_label`.
+- Guest copies are unnamed, with swap, modelines and persistent undo disabled. Use `:saveas local-copy.txt` to keep a local copy. The peer's label is available as `b:tandemtype_label`.
 - Each session supports two people and up to 16 UTF-8 buffers of 2 MiB each. Only visible lines are shared. Final-newline and line-ending options stay local. Presence supports characterwise and linewise selections.
 - Your peer can see every change in a shared buffer. Keep secrets out of shared text. Review changes before running code. Treat invitations like passwords, including in clipboard history.
 - A reload or unload of a shared buffer ends the session. A broken connection can leave unconfirmed changes. Save copies on both sides, compare them, and start a fresh session with the reconciled file. Sessions currently have no persistent history, automatic reconnect, per-author undo or directory mirroring.
@@ -105,4 +111,4 @@ cargo test --locked
 ./tests/run.sh
 ```
 
-The integration suite needs Bash, Python 3, GNU timeout and Neovim 0.13+. It runs two standalone JSON clients and two headless editors. By default it uses loopback TCP. Linux environments that prohibit socket binding can run `./tests/run.sh --pipes` to exercise the TLS and session code over named pipes. Set `TANDEMTYPE_PANELS` to a local nvim-panels checkout to run the cursor test with its file tree and buffer bar.
+The integration suite needs Bash, Python 3, GNU timeout and Neovim 0.13+. It runs two standalone JSON clients and pairs of headless editors, including a live Insert-mode test. By default it uses loopback TCP. Linux environments that prohibit socket binding can run `./tests/run.sh --pipes` to exercise the TLS and session code over named pipes. Set `TANDEMTYPE_PANELS` to a local nvim-panels checkout to run the cursor test with its file tree and buffer bar.

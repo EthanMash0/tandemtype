@@ -50,24 +50,29 @@ pub async fn receive<T: DeserializeOwned>(rx: &mut (impl AsyncRead + Unpin)) -> 
 }
 
 #[derive(Deserialize, Serialize)]
-struct Hello {
+pub struct Peer {
     version: u8,
-    name: String,
+    pub name: String,
+    // Older v3 peers ignore extra hello fields but strictly validate
+    // cursor frames. Only send the new field when both peers support it.
+    #[serde(default)]
+    pub insert_cursor: bool,
 }
 
-async fn greet(stream: &mut Connection, name: String) -> Result<String> {
+async fn greet(stream: &mut Connection, name: String) -> Result<Peer> {
     send(
         stream,
-        &Hello {
+        &Peer {
             version: VERSION,
             name,
+            insert_cursor: true,
         },
     )
     .await?;
-    let peer: Hello = receive(stream).await?;
+    let peer: Peer = receive(stream).await?;
     ensure!(peer.version == VERSION, "incompatible protocol");
     check_label(&peer.name)?;
-    Ok(peer.name)
+    Ok(peer)
 }
 
 fn identity() -> Result<Identity> {
@@ -158,7 +163,7 @@ impl Credentials {
         })
     }
 
-    async fn accept(&self, raw: Socket, name: String) -> Result<(Connection, String)> {
+    async fn accept(&self, raw: Socket, name: String) -> Result<(Connection, Peer)> {
         let mut tls = self.acceptor.accept(raw).await?;
         verify(&mut tls, &self.secret, true).await?;
         let peer = greet(&mut tls, name).await?;
@@ -166,7 +171,7 @@ impl Credentials {
     }
 }
 
-async fn authenticate(raw: Socket, secret: &Secret, name: String) -> Result<(Connection, String)> {
+async fn authenticate(raw: Socket, secret: &Secret, name: String) -> Result<(Connection, Peer)> {
     // The ephemeral certificate is authenticated by verify() instead of Web PKI.
     let connector = TlsConnector::from(
         native_tls::TlsConnector::builder()
@@ -228,7 +233,7 @@ impl Host {
         }
     }
 
-    pub async fn accept(self, name: String) -> Result<(Connection, String)> {
+    pub async fn accept(self, name: String) -> Result<(Connection, Peer)> {
         loop {
             let raw: Socket = if let Some(listener) = &self.listener {
                 let (tcp, _) = listener.accept().await?;
@@ -265,7 +270,7 @@ fn parse_invitation(invite: &str) -> Result<(SocketAddr, Secret)> {
     Ok((addr, credential))
 }
 
-pub async fn join(invite: &str, name: String) -> Result<(Connection, String)> {
+pub async fn join(invite: &str, name: String) -> Result<(Connection, Peer)> {
     let invite = invite.trim();
     #[cfg(unix)]
     let local;
@@ -319,6 +324,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn earlier_v3_peers_use_plain_cursors() {
+        let peer: Peer = serde_json::from_str(r#"{"version":3,"name":"alice"}"#).unwrap();
+        assert!(!peer.insert_cursor);
+        let doc = crate::document::Document::host("a🦀").unwrap();
+        let msg = crate::protocol::Message::Cursor {
+            id: 1,
+            point: doc.anchor([0, 1]).unwrap(),
+            selection: None,
+            insert: false,
+        };
+        let frame = serde_json::to_value(msg).unwrap();
+        assert!(frame.get("insert").is_none());
+        assert!(matches!(
+            serde_json::from_value(frame).unwrap(),
+            crate::protocol::Message::Cursor { insert: false, .. }
+        ));
+    }
+
+    #[test]
     fn reject_wrapped_or_incomplete_invitations() {
         let token = B64.encode([0xab; 16]);
         let full = format!("127.0.0.1:54321/{token}");
@@ -340,8 +364,8 @@ mod tests {
                 authenticate(Box::new(b), &secret, "bob".into())
             );
             if success {
-                assert_eq!(server.unwrap().1, "bob");
-                assert_eq!(client.unwrap().1, "alice");
+                assert_eq!(server.unwrap().1.name, "bob");
+                assert_eq!(client.unwrap().1.name, "alice");
             } else {
                 assert!(server.is_err() && client.is_err());
             }

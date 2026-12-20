@@ -189,7 +189,7 @@ if host then
     vim.cmd('write')
     assert(vim.deep_equal(vim.fn.readfile(dir .. '/demo.txt'), {'a🦀b','other','tail'}))
     vim.cmd('enew')
-    api.nvim_buf_set_name(0, dir .. '/another.txt')
+    api.nvim_buf_set_name(0, dir .. '/another.lua')
     api.nvim_buf_set_lines(0, 0, -1, true, {'second'})
     vim.cmd.TandemShare()
     wait('second file edit', function() return text() == 'second!' end)
@@ -254,11 +254,12 @@ else
     local second
     wait('second file', function()
         for _, b in ipairs(api.nvim_list_bufs()) do
-            if vim.b[b].tandemtype_label == 'another.txt' then second = b end
+            if vim.b[b].tandemtype_label == 'another.lua' then second = b end
         end
         return second ~= nil
     end)
     assert(api.nvim_get_current_buf() == buf)
+    assert(api.nvim_buf_get_name(second) == '' and vim.bo[second].filetype == 'lua')
     api.nvim_buf_set_text(second,0,6,0,6,{'!'})
     await('done')
     synced()

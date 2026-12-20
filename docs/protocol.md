@@ -19,7 +19,7 @@ Neovim runs `tandemtype nvim` with `jobstart(..., {rpc=true})`. The same arrays 
 | `["share", id, label, text]` | Host only. Use increasing IDs starting at 1. Label is a display name. |
 | `["bytes", id, start, removed, text]` | Replace `removed` bytes beginning at absolute byte offset `start` with `text`. The Neovim adapter can append a sixth field for a batch of splices. |
 | `["applied", id, generation, ok]` | Reply once to each patch. Use the generation from that patch. |
-| `["cursor", id, point, selection]` | Point is [row, byte column]. Selection is null or [start point, exclusive end point]. |
+| `["cursor", id, point, selection]` | Point is [row, byte column]. Selection is null or [start point, exclusive end point]. Append `true` for an Insert-mode caret when supported. |
 | `["away"]` | Hide presence while outside a shared buffer. |
 | `["leave"]` | End the session. |
 
@@ -27,14 +27,16 @@ Neovim runs `tandemtype nvim` with `jobstart(..., {rpc=true})`. The same arrays 
 
 | Event | Meaning |
 | --- | --- |
-| `["open", id, label, text]` | Create a guest buffer in memory. Treat the label as untrusted display data. |
+| `["open", id, label, text]` | Create a guest buffer in memory. The label is an untrusted basename for display and local filetype detection. Never open it as a path. |
 | `["patch", id, generation, edits]` | Apply the ordered [start point, exclusive end point, replacement text] triples. |
 | `["synced", id, generation]` | Peer acknowledged the local edits through this generation. This provides no disk persistence guarantee. |
-| `["cursor", id, generation, point, selection]` | Render the peer's presence if the local generation still matches. |
+| `["cursor", id, generation, point, selection]` | Render the peer's presence if the local generation still matches. An optional final `true` marks an insertion point before the next character. |
 | `["away"]` | Clear the peer cursor and selection. |
 | `["left"]` or `["error", reason]` | Stop syncing and leave buffers available for recovery. |
 
 All positions are zero-based UTF-8 byte boundaries. Join buffer lines with LF, omitting the editor's implicit final newline. The empty document has one empty line. Start a generation counter at zero for each document. Increment it once per local `bytes` event, including a no-op. Never echo remote patches as local changes.
+
+Cursor coordinates stay identical across modes. In Neovim RPC mode the daemon appends `true` to `connected` when both daemons support the optional insertion flag. The plugin omits the flag otherwise. JSON clients can send the flag to an updated daemon, which handles compatibility with earlier v3 peers.
 
 On receipt of a patch compare its generation with the current one. If different, send `applied` with false and leave the buffer alone. Rust recomputes the patch over any new local edits. Otherwise apply all triples in the supplied order, including an empty list, then send true. Neither action increments the counter. End the session on a partial application failure.
 
@@ -51,6 +53,8 @@ For example, starting with `aaa`, `["bytes",1,0,3,"aaaa",[[0,0,1]]]` preserves t
 Each host generates a fresh self-signed ECDSA certificate and a 16-byte random invitation secret. The 22-character token is the unpadded base64url encoding of that secret. Both peers use TLS 1.2 or newer. The application authenticates the host certificate using the invitation instead of a public trust store.
 
 The host sends a fresh 32-byte challenge inside TLS and a 32-byte HMAC-SHA256 tag. The guest verifies it before returning its own tag. The host verifies the guest tag. Each tag uses the invitation secret as the key and concatenates the ASCII prefix `collab/v2/`, the ASCII role (`host` or `guest`), the 32-byte [TLS server endpoint binding](https://www.rfc-editor.org/rfc/rfc5929.html#section-4) and the challenge. The handshake retains the existing prefix so peers can report a version mismatch after authentication. The invitation secret stays out of the handshake. After verification, both send a framed JSON hello with `version` equal to 3 and a display `name`. This application handshake is experimental and has not been independently audited.
+
+The optional hello field `insert_cursor: true` advertises support for the optional `insert: true` field in cursor frames. Both default to false. Send the cursor field only when the peer advertised support.
 
 Subsequent frames use a big-endian u32 byte length and UTF-8 JSON. The [wire schema](../src/protocol.rs) defines `open`, `edit`, `ack`, `cursor`, `away`, `ping` and `leave`. Each endpoint sends a heartbeat every 10 seconds. A read with no complete frame in 45 seconds ends the session. There is one ordered stream per direction.
 

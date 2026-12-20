@@ -34,4 +34,8 @@ wait "$host" || rc=1
 wait "$guest" || rc=1
 cat "$TANDEMTYPE_TEST_DIR/host.log" "$TANDEMTYPE_TEST_DIR/guest.log"
 if grep -Eq '(^Error |E[0-9]+:)' "$TANDEMTYPE_TEST_DIR/"*.log; then rc=1; fi
+if [[ $rc == 0 ]]; then
+    export XDG_STATE_HOME="$TANDEMTYPE_TEST_DIR" NVIM_LOG_FILE="$TANDEMTYPE_TEST_DIR/presence.log"
+    timeout 30s nvim --clean --headless -i NONE -n -l tests/presence.lua
+fi
 exit "$rc"
