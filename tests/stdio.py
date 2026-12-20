@@ -8,10 +8,11 @@ import subprocess
 
 
 @contextlib.contextmanager
-def daemon():
+def daemon(*, expected_failure=False):
     child = subprocess.Popen(
         [f"target/{os.environ.get('TANDEMTYPE_PROFILE', 'debug')}/tandemtype", "json"],
         text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL if expected_failure else None,
     )
     try:
         yield child
@@ -64,5 +65,37 @@ with daemon() as host, daemon() as guest:
     send(host, "leave")
     receive(guest, "left")
     assert host.wait(timeout=3) == guest.wait(timeout=3) == 0
+
+with daemon() as host:
+    send(host, "host", 0, "alice", "127.0.0.1:0")
+    invite, code = receive(host, "invite")
+    # Real TCP detects an abrupt exit. Test FIFOs keep their own write
+    # ends open, so only exercise explicit disconnects on that transport.
+    abrupt = not os.environ.get("TANDEMTYPE_TEST_PIPE_DIR")
+    for turn in range(3):
+        with daemon() as guest:
+            send(guest, "join", 0, "bob", invite)
+            receive(host, "connected")
+            receive(guest, "connected")
+            send(host, "share", 1, "file", str(turn))
+            assert receive(guest, "open") == [1, "file", str(turn)]
+            dropped = abrupt and turn == 1
+            if dropped:
+                guest.kill()
+            else:
+                send(guest, "leave")
+            guest.wait(timeout=3)
+            assert receive(host, "disconnected") == [not dropped]
+            send(host, "bytes", 1, 0, 0, "stale")
+            send(host, "resume")
+            previous, invite = invite, receive(host, "invite")[0]
+            assert previous.split("/")[0] == invite.split("/")[0]
+            assert previous != invite
+            if abrupt:
+                with daemon(expected_failure=True) as expired:
+                    send(expired, "join", 0, "bob", previous)
+                    receive(expired, "error")
+    send(host, "leave")
+    assert host.wait(timeout=3) == 0
 
 print("stdio OK")

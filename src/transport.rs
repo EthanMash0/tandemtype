@@ -1,4 +1,4 @@
-//! One TLS connection per session. The invitation carries a random secret.
+//! One TLS connection per guest. The invitation carries a random secret.
 //! Both endpoints authenticate the TLS server certificate with that secret.
 use crate::protocol::{MAX_BYTES, VERSION, check_label};
 use anyhow::{Context, Result, ensure};
@@ -189,6 +189,7 @@ async fn authenticate(raw: Socket, secret: &Secret, name: String) -> Result<(Con
 pub struct Host {
     credentials: Credentials,
     listener: Option<TcpListener>,
+    address: SocketAddr,
     pub invite: String,
     #[cfg(unix)]
     local: Option<crate::local_code::LocalCode>,
@@ -216,6 +217,7 @@ impl Host {
         Ok(Self {
             credentials,
             listener,
+            address: addr,
             invite,
             #[cfg(unix)]
             local,
@@ -233,7 +235,18 @@ impl Host {
         }
     }
 
-    pub async fn accept(self, name: String) -> Result<(Connection, Peer)> {
+    /// Keep the bound port, but never reuse an invitation or its lookup file.
+    pub fn renew(&mut self) -> Result<()> {
+        self.credentials = Credentials::new()?;
+        self.invite = format!("{}/{}", self.address, B64.encode(self.credentials.secret));
+        #[cfg(unix)]
+        if self.address.ip().is_loopback() {
+            self.local = crate::local_code::LocalCode::register(&self.invite).ok();
+        }
+        Ok(())
+    }
+
+    pub async fn accept(&mut self, name: String) -> Result<(Connection, Peer)> {
         loop {
             let raw: Socket = if let Some(listener) = &self.listener {
                 let (tcp, _) = listener.accept().await?;
@@ -245,6 +258,8 @@ impl Host {
             if let Ok(Ok(session)) =
                 timeout(HANDSHAKE, self.credentials.accept(raw, name.clone())).await
             {
+                #[cfg(unix)]
+                self.local.take();
                 return Ok(session);
             }
         }

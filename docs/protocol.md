@@ -21,7 +21,8 @@ Neovim runs `tandemtype nvim` with `jobstart(..., {rpc=true})`. The same arrays 
 | `["applied", id, generation, ok]` | Reply once to each patch. Use the generation from that patch. |
 | `["cursor", id, point, selection]` | Point is [row, byte column]. Selection is null or [start point, exclusive end point]. Append `true` for an Insert-mode caret when supported. |
 | `["away"]` | Hide presence while outside a shared buffer. |
-| `["leave"]` | End the session. |
+| `["resume"]` | Host only. Confirm that the old guest is detached and request a fresh invitation. |
+| `["leave"]` | Stop hosting or leave as guest. |
 
 ### Process to editor
 
@@ -32,7 +33,10 @@ Neovim runs `tandemtype nvim` with `jobstart(..., {rpc=true})`. The same arrays 
 | `["synced", id, generation]` | Peer acknowledged the local edits through this generation. This provides no disk persistence guarantee. |
 | `["cursor", id, generation, point, selection]` | Render the peer's presence if the local generation still matches. An optional final `true` marks an insertion point before the next character. |
 | `["away"]` | Clear the peer cursor and selection. |
+| `["disconnected", clean]` | Host only. The guest left explicitly if `clean` is true. Otherwise the connection failed. |
 | `["left"]` or `["error", reason]` | Stop syncing and leave buffers available for recovery. |
+
+On `disconnected`, the host editor retains its shared buffers, clears remote presence and stops sending edits. Send `resume` after retiring the old guest's local events, or `leave` to stop. The daemon discards any old edits before `resume`, rotates credentials and emits a new `invite` on the same port. On the next `connected`, send fresh `share` snapshots in ID order with generations reset to zero. Each connection gets new Yrs replicas. The guest must reconcile any unconfirmed edits separately.
 
 All positions are zero-based UTF-8 byte boundaries. Join buffer lines with LF, omitting the editor's implicit final newline. The empty document has one empty line. Start a generation counter at zero for each document. Increment it once per local `bytes` event, including a no-op. Never echo remote patches as local changes.
 

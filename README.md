@@ -59,7 +59,13 @@ Use `:TandemInvite!` to copy the full invitation and share it privately with you
 
 The six-digit shortcut works only for loopback hosts sharing a private runtime directory. The host keeps the full invitation in a locked, owner-only file there until the guest connects or the host cancels. An abrupt exit may leave a stale file, which the guest rejects.
 
-Anyone holding the invitation can take the guest slot. Use this with people you trust to edit your code. The listener closes after one guest connects. There is no discovery service, relay or NAT traversal.
+Anyone holding the invitation can take the guest slot. Use this with people you trust to edit your code. Only one guest can edit at a time. There is no discovery service, relay or NAT traversal.
+
+## Rejoining after a disconnect
+
+If the guest leaves or loses the connection, the host keeps the same port and returns to `Waiting for guest`. Use `:TandemInvite!` to copy the **new** invitation, or `:TandemInvite` for a new local code. The old invitation expires. The host can keep editing while waiting. Run `:TandemLeave` on the host to stop listening.
+
+The next guest gets fresh copies of all previously shared buffers, including unsaved host edits. Unsent changes in a disconnected guest's old buffers stay separate. Save those buffers first if there are any unconfirmed edits. They are not replayed on rejoin.
 
 ## Highlighting and cursors
 
@@ -81,7 +87,7 @@ In Normal mode, the peer cursor highlights the character under it. In Insert mod
 | `:TandemStatus` | Show connection, pending edits and the current shared filename. |
 | `:TandemJump` | Go to the peer's cursor. |
 | `:TandemFollow` | Toggle following the peer. Entering insert mode or leaving the window stops following. |
-| `:TandemLeave` | End the session and keep all buffers. |
+| `:TandemLeave` | Leave as guest or stop hosting. Keep all buffers. |
 
 ## File safety and current limits
 
@@ -89,7 +95,7 @@ In Normal mode, the peer cursor highlights the character under it. In Insert mod
 - Guest copies are unnamed, with swap, modelines and persistent undo disabled. Use `:saveas local-copy.txt` to keep a local copy. The peer's label is available as `b:tandemtype_label`.
 - Each session supports two people and up to 16 UTF-8 buffers of 2 MiB each. Only visible lines are shared. Final-newline and line-ending options stay local. Presence supports characterwise and linewise selections.
 - Your peer can see every change in a shared buffer. Keep secrets out of shared text. Review changes before running code. Treat invitations like passwords, including in clipboard history.
-- A reload or unload of a shared buffer ends the session. A broken connection can leave unconfirmed changes. Save copies on both sides, compare them, and start a fresh session with the reconciled file. Sessions currently have no persistent history, automatic reconnect, per-author undo or directory mirroring.
+- A reload or unload of a shared buffer ends the session. A broken connection can leave unconfirmed changes. Save copies on both sides and compare them before resuming. Sessions currently have no persistent history, automatic reconnect, per-author undo or directory mirroring.
 
 ## Development
 

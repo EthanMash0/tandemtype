@@ -47,39 +47,71 @@ async fn run(editor: &mut Editor) -> Result<()> {
     editor.channel = channel;
     check_label(&name)?;
     let host = role == "host";
-    let server = if host {
-        let server = Host::bind(arg.parse().context("expected IP:port")?).await?;
-        editor.emit(json!(["invite", server.invite, server.local_code()]))?;
-        Some(server)
+    let mut server = if host {
+        Some(Host::bind(arg.parse().context("expected IP:port")?).await?)
     } else {
         ensure!(role == "join", "expected host or join");
         None
     };
-    let connect = async {
-        match server {
-            Some(server) => server.accept(name).await,
-            None => transport::join(&arg, name).await,
+    loop {
+        if let Some(server) = &server {
+            editor.emit(json!(["invite", server.invite, server.local_code()]))?;
         }
-    };
-    // A host can wait indefinitely. Close its listener with the editor's
-    // stdin, even when no guest ever arrives.
-    let (stream, peer) = tokio::select! {
-        result = connect => result?,
-        msg = editor.next() => {
-            if let Ok(event) = msg {
-                ensure!(event[0] == "leave", "wait for connected before sharing");
+        let connect = async {
+            match &mut server {
+                Some(server) => server.accept(name.clone()).await,
+                None => transport::join(&arg, name.clone()).await,
             }
-            return Ok(());
+        };
+        // A waiting listener still belongs to the editor. Closing the
+        // editor or cancelling the session must release the port.
+        let (stream, peer) = tokio::select! {
+            result = connect => result?,
+            msg = editor.next() => {
+                if let Ok(event) = msg {
+                    ensure!(event[0] == "leave", "wait for connected before sharing");
+                }
+                return Ok(());
+            }
+        };
+        if editor.nvim && peer.insert_cursor {
+            editor.emit(json!(["connected", peer.name, true]))?;
+        } else {
+            editor.emit(json!(["connected", peer.name]))?;
         }
-    };
-    if editor.nvim && peer.insert_cursor {
-        editor.emit(json!(["connected", peer.name, true]))?;
-    } else {
-        editor.emit(json!(["connected", peer.name]))?;
+        let end = Session::new(editor, host, stream, peer.insert_cursor)
+            .run()
+            .await?;
+        let clean = match end {
+            End::Local => return Ok(()),
+            End::PeerLeft if !host => return editor.emit(json!(["left"])),
+            End::Lost(error) if !host => return Err(error),
+            End::PeerLeft => true,
+            End::Lost(_) => false,
+        };
+        // Never carry unacknowledged changes, client IDs or queued editor
+        // notifications over to a different guest. The host editor retains
+        // the buffers and snapshots them again after the next handshake.
+        editor.emit(json!(["disconnected", clean]))?;
+        loop {
+            let Ok(event) = editor.next().await else {
+                return Ok(());
+            };
+            match event[0].as_str() {
+                Some("leave") => return Ok(()),
+                Some("resume") => break,
+                Some("bytes" | "cursor" | "away" | "applied" | "share") => continue,
+                _ => bail!("expected resume or leave after guest disconnect"),
+            }
+        }
+        server.as_mut().context("no listener")?.renew()?;
     }
-    Session::new(editor, host, stream, peer.insert_cursor)
-        .run()
-        .await
+}
+
+enum End {
+    Local,
+    PeerLeft,
+    Lost(anyhow::Error),
 }
 
 struct Session<'a> {
@@ -101,13 +133,12 @@ impl<'a> Session<'a> {
         // A partial frame must survive cancellation of select! branches.
         tokio::spawn(async move {
             loop {
-                let result = async {
-                    timeout(Duration::from_secs(45), transport::receive(&mut rx))
-                        .await
-                        .context("peer timed out")?
-                        .context("peer disconnected")
-                }
-                .await;
+                let result = tokio::select! {
+                    _ = tx.closed() => break,
+                    frame = timeout(Duration::from_secs(45), transport::receive(&mut rx)) => {
+                        frame.context("peer timed out").and_then(|result| result.context("peer disconnected"))
+                    }
+                };
                 let done = result.is_err();
                 if tx.send(result).await.is_err() || done {
                     break;
@@ -125,35 +156,37 @@ impl<'a> Session<'a> {
         }
     }
 
-    async fn run(mut self) -> Result<()> {
+    async fn run(mut self) -> Result<End> {
         let mut heartbeat = interval(Duration::from_secs(10));
         loop {
             let msg = tokio::select! {
                 _ = heartbeat.tick() => Some(Message::Ping),
                 local = self.editor.next() => self.local(local?)?,
                 incoming = self.incoming.recv(), if self.proposal.is_none() => {
-                    let message = incoming.context("connection closed")??;
-                    if matches!(message, Message::Leave) {
-                        self.editor.emit(json!(["left"]))?;
-                        break;
+                    match incoming.context("connection closed")? {
+                        Err(error) => return Ok(End::Lost(error)),
+                        Ok(Message::Leave) => return Ok(End::PeerLeft),
+                        Ok(message) => self.remote(message)?,
                     }
-                    self.remote(message)?;
                     None
                 }
             };
             if let Some(message) = msg {
-                timeout(
+                let sent = timeout(
                     Duration::from_secs(15),
                     transport::send(&mut self.outgoing, &message),
                 )
                 .await
-                .context("send timed out")??;
+                .context("send timed out")
+                .and_then(|sent| sent);
                 if matches!(message, Message::Leave) {
-                    break;
+                    return Ok(End::Local);
+                }
+                if let Err(error) = sent {
+                    return Ok(End::Lost(error));
                 }
             }
         }
-        Ok(())
     }
 
     fn open(&mut self, id: Id, label: &str, doc: Document) -> Result<()> {

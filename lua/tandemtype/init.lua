@@ -1,5 +1,6 @@
 local api = vim.api
 local presence = require('tandemtype.presence')
+local anchors = api.nvim_create_namespace('tandemtype.local_cursors')
 local M = {}
 local active
 local root = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h:h')
@@ -141,7 +142,7 @@ local function attach(s, buf, id, label)
     assert(api.nvim_buf_attach(buf, false, {
         on_bytes = function(_, _, _, row, _, start, old_rows, _, removed, new_rows, _, added)
             if active ~= s then return true end
-            if s.invalid or doc.applying then return end
+            if s.invalid or doc.applying or not s.peer then return end
             -- Some commands (notably J) report the splice before changing
             -- the text. Capture exact byte ranges now, then read once the
             -- command has finished. Mark stale patches immediately.
@@ -149,7 +150,7 @@ local function attach(s, buf, id, label)
                 doc.generation = doc.generation + 1
                 doc.batch = { first = row, last = row, inline = old_rows == 0 and new_rows == 0, spans = {} }
                 vim.schedule(function()
-                    if active ~= s or s.invalid then return end
+                    if active ~= s or s.invalid or not s.peer then return end
                     local ok, err = pcall(flush, s, doc)
                     if not ok then return abort(s, tostring(err)) end
                     -- Send the insertion point alongside the edit instead
@@ -175,16 +176,27 @@ local function eligible(buf)
         and api.nvim_buf_get_name(buf) ~= ''
 end
 
-local function share(s, buf)
+local function snapshot(s, buf, id)
     assert(eligible(buf), 'Choose a named, editable text buffer')
-    assert(not s.buffers[buf], 'Already sharing this buffer')
-    local id = #s.docs + 1
-    assert(id <= 16, 'Session is limited to 16 documents')
-    local label = vim.fs.basename(api.nvim_buf_get_name(buf))
+    local path = api.nvim_buf_get_name(buf)
+    local label = vim.fs.basename(path)
     local text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, true), '\n')
     assert(#text <= 2 * 1024 * 1024 and not text:find('%z'), 'Expected a UTF-8 file up to 2 MiB')
-    attach(s, buf, id, label)
+    local doc = s.docs[id]
+    if doc then
+        assert(path == doc.path, 'Shared buffer renamed while waiting')
+        doc.size, doc.batch, doc.generation, doc.synced = #text, nil, 0, 0
+    else
+        attach(s, buf, id, label)
+        s.docs[id].path = path
+    end
     send(s, { 'share', id, label, text })
+end
+
+local function share(s, buf)
+    assert(not s.buffers[buf], 'Already sharing this buffer')
+    assert(#s.docs < 16, 'Session is limited to 16 documents')
+    snapshot(s, buf, #s.docs + 1)
 end
 
 local function display(buf)
@@ -231,6 +243,41 @@ local function open(s, id, label, text)
     notify('Shared ' .. label .. '  (:TandemFiles)')
 end
 
+-- Neovim can leave an Insert-mode cursor on the old row when text is
+-- inserted exactly at its position. Track the original text in every
+-- split, across the entire patch, without switching windows or modes.
+local function apply_edits(buf, edits)
+    local marks = {}
+    for _, edit in ipairs(edits) do
+        local a, b, text = unpack(edit)
+        if a[1] ~= b[1] or text:find('\n', 1, true) then
+            for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+                local pos = api.nvim_win_get_cursor(win)
+                -- At a nonempty line's end, a peer opening the next line
+                -- must not take our insertion point with it. Elsewhere
+                -- follow the text on the right, including at column zero.
+                local row, col = pos[1] - 1, pos[2]
+                local at_end = col > 0 and col == #api.nvim_buf_get_lines(buf, row, row + 1, true)[1]
+                marks[win] = api.nvim_buf_set_extmark(buf, anchors, row, col, { right_gravity = not at_end })
+            end
+            break
+        end
+    end
+    for _, edit in ipairs(edits) do
+        local a, b, text = unpack(edit)
+        api.nvim_buf_set_text(buf, a[1], a[2], b[1], b[2], vim.split(text, '\n', { plain = true }))
+    end
+    for win, mark in pairs(marks) do
+        if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
+            local row, col = unpack(api.nvim_buf_get_extmark_by_id(buf, anchors, mark, {}))
+            local pos = api.nvim_win_get_cursor(win)
+            if row and (pos[1] ~= row + 1 or pos[2] ~= col) then
+                api.nvim_win_set_cursor(win, { row + 1, col })
+            end
+        end
+    end
+end
+
 local function patch(s, id, generation, edits)
     local doc = s.docs[id]
     flush(s, doc)
@@ -239,12 +286,12 @@ local function patch(s, id, generation, edits)
     local current = generation == doc.generation
     if current then
         doc.applying = true
-        for _, edit in ipairs(edits) do
-            local a, b, text = unpack(edit)
-            api.nvim_buf_set_text(doc.buf, a[1], a[2], b[1], b[2], vim.split(text, '\n', { plain = true }))
-        end
+        local ok, err = pcall(apply_edits, doc.buf, edits)
         doc.applying = false
+        api.nvim_buf_clear_namespace(doc.buf, anchors, 0, -1)
+        if not ok then error(err) end
         doc.size = size(doc.buf)
+        presence.refresh_caret(s)
     end
     send(s, { 'applied', id, generation, current })
     if current then cursor(s) end
@@ -265,7 +312,12 @@ local function handle(s, event)
         s.insert_cursor = event[3] == true
         if s.host then
             assert(api.nvim_buf_get_name(s.first) == s.path, 'Original buffer changed while waiting')
-            share(s, s.first)
+            if #s.docs == 0 then
+                share(s, s.first)
+            else
+                for id, doc in ipairs(s.docs) do snapshot(s, doc.buf, id) end
+                cursor(s)
+            end
         end
         notify('Connected to ' .. s.peer)
     elseif kind == 'open' then
@@ -294,6 +346,19 @@ local function handle(s, event)
     elseif kind == 'away' then
         presence.clear(s)
         presence.restore_virtualedit(s)
+    elseif kind == 'disconnected' and s.host then
+        local warning = pending(s)
+        presence.clear(s)
+        presence.restore_virtualedit(s)
+        s.peer, s.follow, s.insert_cursor = nil, nil, nil
+        for _, doc in ipairs(s.docs) do
+            doc.batch, doc.generation, doc.synced = nil, 0, 0
+        end
+        -- Fence off notifications still in flight from the previous peer.
+        send(s, { 'resume' })
+        local reason = event[2] and 'Peer left' or 'Peer disconnected'
+        if warning then reason = reason .. '. Some edits were unconfirmed. Your buffers are intact' end
+        notify(reason .. '. Still hosting.', warning and vim.log.levels.WARN or nil)
     elseif kind == 'left' then
         finish(s, 'Peer left')
     elseif kind == 'error' then

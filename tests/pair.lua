@@ -195,7 +195,15 @@ if host then
     wait('second file edit', function() return text() == 'second!' end)
     assert(text(buf) == 'a🦀b\nother\ntail')
     signal('done')
-    wait('guest left',function() return c.status() == 'Offline' end)
+    wait('hosting again', c.invite)
+    assert(c.status() == 'Waiting for guest')
+    api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'waiting ' })
+    api.nvim_buf_set_text(0, 0, 7, 0, 7, { ' again' })
+    signal('new-invite', c.invite())
+    wait('second guest edit', function() return text() == 'second! again?' end)
+    assert(text(buf) == 'waiting a🦀b\nother\ntail')
+    c.leave()
+    vim.wait(100)
 else
     await('empty')
     assert(text() == '', text())
@@ -265,6 +273,19 @@ else
     synced()
     c.leave()
     assert(#api.nvim_buf_get_extmarks(buf,ns,0,-1,{}) == 0)
-    vim.wait(100)
+    local invitation = await('new-invite')
+    c.join(invitation)
+    wait('fresh shared snapshot', function() return text() == 'waiting a🦀b\nother\ntail' end)
+    assert(api.nvim_get_current_buf() ~= buf and text(buf) == 'a🦀b\nother\ntail')
+    local next_buf
+    wait('fresh second snapshot', function()
+        for _, b in ipairs(api.nvim_list_bufs()) do
+            if b ~= second and vim.b[b].tandemtype_label == 'another.lua' then next_buf = b end
+        end
+        return next_buf ~= nil
+    end)
+    assert(text(next_buf) == 'second! again')
+    api.nvim_buf_set_text(next_buf, 0, 13, 0, 13, { '?' })
+    wait('host ended session', function() return c.status() == 'Offline' end)
 end
 print(role .. ' OK')

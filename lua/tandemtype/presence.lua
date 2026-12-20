@@ -93,13 +93,14 @@ function M.draw(session, buf, point, selection, insert)
         virt_text = { { ' ' .. session.peer .. ' ', 'TandemName' } },
         virt_text_pos = 'eol', priority = 200,
     }
-    if insert then
+    -- Older daemons cannot signal Insert mode. A point past the last
+    -- character still needs an inline caret. Neovim pads EOL virtual
+    -- text by one cell, so reserve that placement for the name alone.
+    if insert or col == #text then
         session.inserting = true
-    elseif col < #text then
+    else
         opts.end_col = after_char(text, col)
         opts.hl_group = 'TandemCursor'
-    else
-        table.insert(opts.virt_text, 1, { '▏', 'TandemCursor' })
     end
     session.mark = api.nvim_buf_set_extmark(buf, ns, row, col, opts)
     M.refresh_caret(session)

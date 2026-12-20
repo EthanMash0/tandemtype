@@ -50,7 +50,93 @@ local function expect_cursor(col, insert, following)
     end)
 end
 
+local function synced(editor)
+    wait('acknowledged edits', function()
+        return call(editor, [[return tandem.status():find('connected') ~= nil]])
+    end)
+end
+
+local function check_anchors(writer, reader)
+    call(writer, [[
+        api.nvim_buf_set_lines(0, 0, -1, true, { 'top', 'target', 'β🦀tail', 'bottom' })
+        api.nvim_win_set_cursor(0, { 1, 0 })
+    ]])
+    synced(writer)
+    call(reader, [[
+        api.nvim_win_set_cursor(0, { 3, #'β🦀' })
+        other = api.nvim_get_current_win()
+        vim.cmd('split')
+        api.nvim_win_set_cursor(0, { 2, 0 })
+    ]])
+    vim.rpcrequest(reader, 'nvim_input', 'i')
+    wait('reader entering insert mode', function() return call(reader, "return api.nvim_get_mode().mode == 'i'") end)
+    local function change(code, target)
+        call(writer, code)
+        synced(writer)
+        call(reader, [[
+            local target = ...
+            assert(api.nvim_get_mode().mode == 'i')
+            local cursor = api.nvim_win_get_cursor(0)
+            assert(vim.deep_equal(cursor, {target, 0}), vim.inspect(cursor))
+            assert(api.nvim_get_current_line() == 'target')
+            assert(vim.deep_equal(api.nvim_win_get_cursor(other), {target+1, #'β🦀'}))
+            local ns = api.nvim_get_namespaces()['tandemtype.local_cursors']
+            assert(#api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) == 0)
+        ]], target)
+    end
+    -- Insert exactly at the start of the active line, then change rows
+    -- above and below it while both windows keep their original text.
+    change([[api.nvim_buf_set_lines(0, 1, 1, true, { 'one' })]], 3)
+    change([[api.nvim_buf_set_lines(0, 0, 0, true, { 'two', 'three' })]], 5)
+    change([[api.nvim_buf_set_lines(0, 6, 6, true, { 'below' })]], 5)
+    change([[api.nvim_buf_set_lines(0, 0, 2, true, {})]], 3)
+    change([[api.nvim_buf_set_lines(0, 1, 2, true, {})]], 2)
+    change([[api.nvim_buf_set_lines(0, 0, -1, true, { 'top', '', '', 'target', 'β🦀tail', 'below', 'bottom' })]], 4)
+    vim.rpcrequest(reader, 'nvim_input', 'X<Esc>')
+    wait('typing on the original line', function()
+        return call(writer, [[return api.nvim_buf_get_lines(0, 3, 4, true)[1] == 'Xtarget']])
+    end)
+    call(reader, 'api.nvim_win_close(other, false)')
+    synced(reader)
+    vim.rpcrequest(reader, 'nvim_input', 'A')
+    wait('typing at line end', function() return call(reader, "return api.nvim_get_mode().mode == 'i'") end)
+    call(writer, [[api.nvim_buf_set_text(0, 3, 7, 3, 7, { '', 'after' })]])
+    synced(writer)
+    call(reader, [[assert(vim.deep_equal(api.nvim_win_get_cursor(0), {4, 7}))]])
+    vim.rpcrequest(reader, 'nvim_input', 'Z<Esc>')
+    wait('typing before added line', function()
+        return call(writer, [[return api.nvim_buf_get_lines(0, 3, 4, true)[1] == 'XtargetZ']])
+    end)
+    synced(reader)
+end
+
+local function check_screen(editor)
+    call(editor, [[
+        local presence = require('tandemtype.presence')
+        local b = api.nvim_create_buf(false, true)
+        local orig = api.nvim_get_current_buf()
+        api.nvim_set_current_buf(b)
+        local session = { peer = 'test' }
+        for _, content in ipairs({ 'hello', 'β🦀', '', 'a b' }) do
+            api.nvim_buf_set_lines(b, 0, -1, true, {content})
+            for _, insert in ipairs({ true, false }) do
+                presence.draw(session, b, { 0, #content }, vim.NIL, insert)
+                vim.cmd('redraw!')
+                local start = vim.fn.screenpos(0, 1, 1)
+                local col = start.col + vim.fn.strdisplaywidth(content)
+                local glyph = vim.fn.screenstring(start.row, col)
+                assert(glyph == '▏', vim.inspect({content, insert, col, glyph}))
+                presence.clear(session)
+            end
+        end
+        api.nvim_set_current_buf(orig)
+        api.nvim_buf_delete(b, {force=true})
+    ]])
+end
+
 local function run()
+    check_screen(host)
+    check_screen(guest)
     call(host, [[
         api.nvim_buf_set_name(0, ...)
         api.nvim_buf_set_lines(0, 0, -1, true, { 'local x = "β"', '-- vim: set ft=sh:' })
@@ -107,12 +193,34 @@ local function run()
     call(guest, [[
         tandem.follow()
         assert(vim.wo[0][0].virtualedit == '')
-        tandem.leave()
     ]])
-    wait('host disconnect', function() return call(host, 'return tandem.status()') == 'Offline' end)
+    keys('<Esc>')
+    check_anchors(host, guest)
+    check_anchors(guest, host)
+    local tcp = not vim.env.TANDEMTYPE_TEST_PIPE_DIR
+    if tcp then
+        keys('ggAbefore')
+        wait('active host typing', function() return call(guest, [[return api.nvim_buf_get_lines(0, 0, 1, true)[1] == 'topbefore']]) end)
+        vim.rpcnotify(guest, 'nvim_command', 'qa!')
+        vim.fn.jobwait({guest}, 3000)
+    else
+        call(guest, 'tandem.leave()')
+    end
+    wait('host waiting again', function() return type(call(host, 'return tandem.invite()')) == 'string' end)
+    if tcp then
+        keys('during')
+        wait('typing while waiting', function() return call(host, [[return api.nvim_get_current_line() == 'topbeforeduring']]) end)
+        guest = start('guest')
+        call(guest, 'tandem.join(...)', call(host, 'return tandem.invite()'))
+        wait('new guest snapshot', function() return call(guest, [[return api.nvim_get_current_line() == 'topbeforeduring']]) end)
+        keys('after<Esc>')
+        wait('typing after rejoin', function() return call(guest, [[return api.nvim_get_current_line() == 'topbeforeduringafter']]) end)
+        synced(host)
+    end
+    call(host, 'tandem.leave()')
 end
 
 local ok, err = pcall(run)
-for _, job in ipairs({ host, guest }) do vim.fn.jobstop(job) end
+for _, job in ipairs({ host, guest }) do pcall(vim.fn.jobstop, job) end
 assert(ok, err)
 print('guest highlighting and insert cursor OK')

@@ -84,16 +84,47 @@ fn exact<'a>(
             return None;
         }
         let insert = new.get(b..y)?;
-        if old.get(a..x)? != insert {
-            changes.push(Change {
-                range: start + a..start + x,
-                insert,
-            });
+        let removed = old.get(a..x)?;
+        if removed != insert {
+            // A formatter may report a whole-buffer replacement for one
+            // inserted line. Preserve the unchanged prefix and suffix
+            // inside that replacement, including their cursor anchors.
+            if !removed.is_empty()
+                && !insert.is_empty()
+                && (removed.contains('\n') || insert.contains('\n'))
+            {
+                changes.push(narrow(removed, insert, start + a));
+            } else {
+                changes.push(Change {
+                    range: start + a..start + x,
+                    insert,
+                });
+            }
         }
         a = x + len;
         b = y + len;
     }
     Some(changes)
+}
+
+fn narrow<'a>(old: &str, new: &'a str, start: usize) -> Change<'a> {
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    Change {
+        range: start + prefix..start + old.len() - suffix,
+        insert: &new[prefix..new.len() - suffix],
+    }
 }
 
 pub(crate) fn changes<'a>(
@@ -107,27 +138,11 @@ pub(crate) fn changes<'a>(
             return changes;
         }
         // A compound command can omit a byte event (e.g. a linewise paste
-        // that removes an empty placeholder). In that case only, use one
+        // that removes an empty placeholder). Use one
         // replacement, retaining the longest prefix, then the longest suffix.
-        let prefix: usize = old
-            .chars()
-            .zip(new.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum();
-        let suffix: usize = old[prefix..]
-            .chars()
-            .rev()
-            .zip(new[prefix..].chars().rev())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum();
-        return changes(
-            &old[prefix..old.len() - suffix],
-            &new[prefix..new.len() - suffix],
-            start + prefix,
-            &[],
-        );
+        if old != new {
+            return vec![narrow(old, new, start)];
+        }
     }
     if old == new {
         return vec![];
