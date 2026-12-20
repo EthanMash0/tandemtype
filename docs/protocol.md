@@ -1,4 +1,4 @@
-# Pair editing protocol v1
+# Pair editing protocol v2
 
 ## Local editor connection
 
@@ -8,7 +8,7 @@ Start one process per session. Run `collab json` for one UTF-8 JSON array per li
 ["host",0,"Alice","127.0.0.1:0"]
 ```
 
-The host gets `["invite","IP:port/token"]`. A second process starts with `["join",0,"Bob","IP:port/token"]`. Each receives `["connected","other user's name"]`. Wait for this event before sharing. Send `["leave"]` or close stdin to cancel a pending connection.
+The host gets `["invite","IP:port/token",code]`. The final field is a six-digit string for a local session or null. A guest on the same account can substitute that string for the invitation. A second process starts with `["join",0,"Bob","IP:port/token"]`. Each receives `["connected","other user's name"]`. Wait for this event before sharing. Send `["leave"]` or close stdin to cancel a pending connection.
 
 Neovim runs `collab nvim` with `jobstart(..., {rpc=true})`. The same arrays are the argument list of MessagePack-RPC notifications `[2, "collab", array]`. Supply the actual job channel as the second field of the first input. Output uses the fixed notification `[2, "nvim_exec_lua", ["require('collab')._event(...)", [channel, array]]]`. Only the local adapter has access to Neovim RPC. The network parser accepts a closed set of data messages.
 
@@ -40,7 +40,9 @@ On receipt of a patch compare its generation with the current one. If different,
 
 ## Peer connection
 
-The host generates a temporary self-signed ECDSA certificate and a separate 32-byte random guest credential. The invitation token is unpadded base64url of the SHA-256 digest of the certificate DER followed by the credential. The guest checks the exact certificate pin over TLS before sending any application data. The host checks the 32 raw credential bytes before accepting application messages. Both send a framed JSON hello with `version` equal to 1 and a display `name`.
+Each host generates a fresh self-signed ECDSA certificate and a 16-byte random invitation secret. The 22-character token is the unpadded base64url encoding of that secret. Both peers use TLS 1.2 or newer. The application authenticates the host certificate using the invitation instead of a public trust store.
+
+The host sends a fresh 32-byte challenge inside TLS and a 32-byte HMAC-SHA256 tag. The guest verifies it before returning its own tag. The host verifies the guest tag. Each tag uses the invitation secret as the key and concatenates the ASCII prefix `collab/v2/`, the ASCII role (`host` or `guest`), the 32-byte [TLS server endpoint binding](https://www.rfc-editor.org/rfc/rfc5929.html#section-4) and the challenge. The invitation secret stays out of the handshake. After verification, both send a framed JSON hello with `version` equal to 2 and a display `name`. This application handshake is experimental and has not been independently audited.
 
 Subsequent frames use a big-endian u32 byte length and UTF-8 JSON. The [wire schema](../src/protocol.rs) defines `open`, `edit`, `ack`, `cursor`, `away`, `ping` and `leave`. Each endpoint sends a heartbeat every 10 seconds. A read with no complete frame in 45 seconds ends the session. There is one ordered stream per direction.
 

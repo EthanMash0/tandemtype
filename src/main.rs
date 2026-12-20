@@ -48,7 +48,7 @@ async fn run(editor: &mut Editor) -> Result<()> {
     let host = role == "host";
     let server = if host {
         let server = Host::bind(arg.parse().context("expected IP:port")?).await?;
-        editor.emit(json!(["invite", server.invite]))?;
+        editor.emit(json!(["invite", server.invite, server.local_code()]))?;
         Some(server)
     } else {
         ensure!(role == "join", "expected host or join");

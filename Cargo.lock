@@ -131,6 +131,7 @@ dependencies = [
  "anyhow",
  "base64",
  "openssl",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

@@ -21,14 +21,45 @@ local function text(buf)
     return table.concat(api.nvim_buf_get_lines(buf or 0, 0, -1, true), '\n')
 end
 local initial = 'hello 🦀\nnext line'
+-- Use a local clipboard provider to exercise the user commands without
+-- reading or replacing the developer's clipboard.
+local function copy(lines)
+    signal('invite', lines[1])
+end
+local function paste()
+    local value = await('invite')
+    return { { value }, 'v' }
+end
+vim.g.clipboard = {
+    name = 'collab-test', cache_enabled = 0,
+    copy = { ['+'] = copy, ['*'] = copy },
+    paste = { ['+'] = paste, ['*'] = paste },
+}
 if host then
     api.nvim_buf_set_name(0, dir .. '/demo.txt')
     api.nvim_buf_set_lines(0,0,-1,false,{'hello 🦀', 'next line'})
     vim.cmd.CollabHost()
     wait('invite', c.invite)
-    signal('invite', c.invite())
+    assert(c.invite():match('^%d%d%d%d%d%d$'))
+    if vim.env.COLLAB_LOCAL then
+        signal('invite', c.invite())
+    else
+        vim.cmd('CollabInvite!')
+        assert(await('invite') == c.invite(true))
+    end
 else
-    c.join(await('invite'))
+    local invite = await('invite')
+    if vim.env.COLLAB_LOCAL then
+        vim.cmd('CollabJoin ' .. invite)
+    elseif vim.env.COLLAB_PROMPT then
+        vim.schedule(function()
+            api.nvim_paste(invite, true, -1)
+            api.nvim_feedkeys(vim.keycode('<CR>'), 'n', false)
+        end)
+        vim.cmd('CollabJoin')
+    else
+        vim.cmd('CollabJoin!')
+    end
     wait('shared file', function() return text() == initial end)
 end
 wait('peer', function() return c.status():find('With') end)

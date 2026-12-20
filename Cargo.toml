@@ -20,3 +20,6 @@ tokio-native-tls = "0.3"
 [features]
 # Test-only substitute for TCP on Linux machines without socket permissions.
 test-pipes = []
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

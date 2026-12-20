@@ -1,5 +1,5 @@
-//! A single TLS connection per session. The invitation carries a pin for
-//! the ephemeral server certificate and a separate random client credential.
+//! One TLS connection per session. The invitation carries a random secret.
+//! Both endpoints authenticate the TLS server certificate with that secret.
 use crate::protocol::{MAX_BYTES, VERSION, check_label};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -11,7 +11,7 @@ use openssl::{
     nid::Nid,
     pkey::PKey,
     rand::rand_bytes,
-    sha::sha256,
+    sign::Signer,
     x509::{X509, X509NameBuilder},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -70,7 +70,7 @@ async fn greet(stream: &mut Connection, name: String) -> Result<String> {
     Ok(peer.name)
 }
 
-fn identity() -> Result<(Identity, [u8; 32])> {
+fn identity() -> Result<Identity> {
     let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
     let key = PKey::from_ec_key(EcKey::generate(&group)?)?;
     let mut name = X509NameBuilder::new()?;
@@ -87,52 +87,86 @@ fn identity() -> Result<(Identity, [u8; 32])> {
     cert.set_pubkey(&key)?;
     cert.sign(&key, MessageDigest::sha256())?;
     let cert = cert.build();
-    Ok((
-        Identity::from_pkcs8(&cert.to_pem()?, &key.private_key_to_pem_pkcs8()?)?,
-        sha256(&cert.to_der()?),
-    ))
+    Ok(Identity::from_pkcs8(
+        &cert.to_pem()?,
+        &key.private_key_to_pem_pkcs8()?,
+    )?)
+}
+
+type Secret = [u8; 16];
+
+fn proof(secret: &Secret, role: &[u8], endpoint: &[u8], challenge: &[u8; 32]) -> Result<Vec<u8>> {
+    let key = PKey::hmac(secret)?;
+    let mut mac = Signer::new(MessageDigest::sha256(), &key)?;
+    mac.update(b"collab/v2/")?;
+    mac.update(role)?;
+    mac.update(endpoint)?;
+    mac.update(challenge)?;
+    Ok(mac.sign_to_vec()?)
+}
+
+// Bind both proofs to the certificate on this TLS connection (RFC 5929).
+// Never send the invitation secret or expose names or edits before verification.
+async fn verify(tls: &mut Connection, secret: &Secret, host: bool) -> Result<()> {
+    let endpoint = tls
+        .get_ref()
+        .tls_server_end_point()?
+        .context("missing TLS channel binding")?;
+    ensure!(
+        endpoint.len() == 32,
+        "expected a SHA-256 certificate digest"
+    );
+    let mut challenge = [0; 32];
+    if host {
+        rand_bytes(&mut challenge)?;
+        tls.write_all(&challenge).await?;
+        tls.write_all(&proof(secret, b"host", &endpoint, &challenge)?)
+            .await?;
+    } else {
+        tls.read_exact(&mut challenge).await?;
+    }
+    let mut received = [0; 32];
+    tls.read_exact(&mut received).await?;
+    let role: &[u8] = if host { b"guest" } else { b"host" };
+    let expected = proof(secret, role, &endpoint, &challenge)?;
+    ensure!(
+        openssl::memcmp::eq(&received, &expected),
+        "invitation does not match this session"
+    );
+    if !host {
+        tls.write_all(&proof(secret, b"guest", &endpoint, &challenge)?)
+            .await?;
+    }
+    Ok(())
 }
 
 struct Credentials {
     acceptor: TlsAcceptor,
-    pin: [u8; 32],
-    secret: [u8; 32],
+    secret: Secret,
 }
 impl Credentials {
     fn new() -> Result<Self> {
-        let (id, pin) = identity()?;
-        let mut secret = [0; 32];
+        let id = identity()?;
+        let mut secret = Secret::default();
         rand_bytes(&mut secret)?;
         let mut builder = native_tls::TlsAcceptor::builder(id);
         builder.min_protocol_version(Some(Protocol::Tlsv12));
         Ok(Self {
             acceptor: builder.build()?.into(),
-            pin,
             secret,
         })
     }
 
     async fn accept(&self, raw: Socket, name: String) -> Result<(Connection, String)> {
         let mut tls = self.acceptor.accept(raw).await?;
-        let mut token = [0; 32];
-        tls.read_exact(&mut token).await?;
-        ensure!(
-            openssl::memcmp::eq(&token, &self.secret),
-            "invitation rejected"
-        );
+        verify(&mut tls, &self.secret, true).await?;
         let peer = greet(&mut tls, name).await?;
         Ok((tls, peer))
     }
 }
 
-async fn authenticate(
-    raw: Socket,
-    pin: &[u8],
-    secret: &[u8],
-    name: String,
-) -> Result<(Connection, String)> {
-    // Self-signed, single-session identities. Replace Web PKI with an exact
-    // DER pin check before writing *any* application bytes (including secret).
+async fn authenticate(raw: Socket, secret: &Secret, name: String) -> Result<(Connection, String)> {
+    // The ephemeral certificate is authenticated by verify() instead of Web PKI.
     let connector = TlsConnector::from(
         native_tls::TlsConnector::builder()
             .min_protocol_version(Some(Protocol::Tlsv12))
@@ -141,15 +175,7 @@ async fn authenticate(
             .build()?,
     );
     let mut tls = connector.connect(DOMAIN, raw).await?;
-    let cert = tls
-        .get_ref()
-        .peer_certificate()?
-        .context("missing host certificate")?;
-    ensure!(
-        sha256(&cert.to_der()?) == pin,
-        "host certificate does not match invitation"
-    );
-    tls.write_all(secret).await?;
+    verify(&mut tls, secret, false).await?;
     let peer = greet(&mut tls, name).await?;
     Ok((tls, peer))
 }
@@ -158,6 +184,8 @@ pub struct Host {
     credentials: Credentials,
     listener: Option<TcpListener>,
     pub invite: String,
+    #[cfg(unix)]
+    local: Option<crate::local_code::LocalCode>,
 }
 
 impl Host {
@@ -172,12 +200,31 @@ impl Host {
             Some(l) => l.local_addr()?,
             None => address,
         };
-        let token = B64.encode([credentials.pin, credentials.secret].concat());
+        let invite = format!("{addr}/{}", B64.encode(credentials.secret));
+        #[cfg(unix)]
+        let local = if addr.ip().is_loopback() {
+            crate::local_code::LocalCode::register(&invite).ok()
+        } else {
+            None
+        };
         Ok(Self {
             credentials,
             listener,
-            invite: format!("{addr}/{token}"),
+            invite,
+            #[cfg(unix)]
+            local,
         })
+    }
+
+    pub fn local_code(&self) -> Option<&str> {
+        #[cfg(unix)]
+        {
+            self.local.as_ref().map(|record| record.digits.as_str())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     pub async fn accept(self, name: String) -> Result<(Connection, String)> {
@@ -198,14 +245,39 @@ impl Host {
     }
 }
 
-pub async fn join(invite: &str, name: String) -> Result<(Connection, String)> {
+fn parse_invitation(invite: &str) -> Result<(SocketAddr, Secret)> {
     let (address, token) = invite
         .trim()
         .split_once('/')
-        .context("expected address:port/token")?;
-    let addr: SocketAddr = address.parse()?;
-    let bytes = B64.decode(token)?;
-    ensure!(bytes.len() == 64, "invalid invitation");
+        .context("Expected the whole invitation, including IP:port/")?;
+    let addr = address.parse().context("Invalid invitation address")?;
+    let expected = base64::encoded_len(size_of::<Secret>(), false).unwrap();
+    let actual = token.chars().count();
+    ensure!(
+        actual == expected,
+        "Received {actual} of {expected} expected invitation token characters. Copy the entire invitation again."
+    );
+    let bytes = B64.decode(token).context("Invalid invitation token")?;
+    let credential = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid invitation length"))?;
+    Ok((addr, credential))
+}
+
+pub async fn join(invite: &str, name: String) -> Result<(Connection, String)> {
+    let invite = invite.trim();
+    #[cfg(unix)]
+    let local;
+    #[cfg(unix)]
+    let invite = if invite.len() == 6 && invite.bytes().all(|b| b.is_ascii_digit()) {
+        local = crate::local_code::resolve(invite).context(
+            "No active local session with this code. Use the same account or the full invitation.",
+        )?;
+        local.as_str()
+    } else {
+        invite
+    };
+    let (addr, secret) = parse_invitation(invite)?;
     timeout(HANDSHAKE, async {
         let raw: Socket = if pipes_enabled() {
             pipe(false)?
@@ -214,7 +286,7 @@ pub async fn join(invite: &str, name: String) -> Result<(Connection, String)> {
             tcp.set_nodelay(true)?;
             Box::new(tcp)
         };
-        authenticate(raw, &bytes[..32], &bytes[32..], name).await
+        authenticate(raw, &secret, name).await
     })
     .await
     .context("connection timed out")?
@@ -244,18 +316,27 @@ fn pipe(_: bool) -> Result<Socket> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_wrapped_or_incomplete_invitations() {
+        let token = B64.encode([0xab; 16]);
+        let full = format!("127.0.0.1:54321/{token}");
+        let wrapped = format!(" {}\r\n  {}\n", &full[..30], &full[30..]);
+        assert!(parse_invitation(&wrapped).is_err());
+        let error = parse_invitation(&full[..30]).unwrap_err().to_string();
+        assert!(error.contains("14 of 22"));
+        assert!(!error.contains(&token[..8]));
+        assert!(parse_invitation(&format!("{full}more")).is_err());
+        assert!(parse_invitation(&full.replace('q', "!")).is_err());
+    }
     #[tokio::test]
     async fn verify_both_identities() {
         let host = Credentials::new().unwrap();
-        for (pin, secret, success) in [
-            (host.pin, host.secret, true),
-            ([0; 32], host.secret, false),
-            (host.pin, [0; 32], false),
-        ] {
+        for (secret, success) in [(host.secret, true), ([0; 16], false)] {
             let (a, b) = tokio::io::duplex(32 * 1024);
             let (server, client) = tokio::join!(
                 host.accept(Box::new(a), "alice".into()),
-                authenticate(Box::new(b), &pin, &secret, "bob".into())
+                authenticate(Box::new(b), &secret, "bob".into())
             );
             if success {
                 assert_eq!(server.unwrap().1, "bob");

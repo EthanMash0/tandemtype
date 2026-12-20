@@ -38,7 +38,7 @@ local function finish(s, reason, failed)
         reason = reason .. '. Some edits are unconfirmed. Keep your buffers.'
         failed = true
     end
-    s.invite = nil
+    s.invite, s.code = nil, nil
     notify(reason, failed and vim.log.levels.WARN or nil)
 end
 
@@ -162,9 +162,14 @@ local function handle(s, event)
     local kind = event[1]
     if kind == 'invite' then
         s.invite = event[2]
-        notify('Waiting for a peer. Use :CollabInvite to show the invitation.')
+        if type(event[3]) == 'string' then
+            s.code = event[3]
+            notify('Join locally with :CollabJoin ' .. s.code)
+        else
+            notify('Waiting for a peer. :CollabInvite! copies the invitation, :CollabInvite displays it.')
+        end
     elseif kind == 'connected' then
-        s.peer, s.invite = event[2], nil
+        s.peer, s.invite, s.code = event[2], nil, nil
         if s.host then
             assert(api.nvim_buf_get_name(s.first) == s.path, 'Original buffer changed while waiting')
             share(s, s.first)
@@ -238,19 +243,19 @@ function M.host(address)
     start(true, address and address ~= '' and address or options.bind)
 end
 
-function M.invite()
-    return active and active.invite
+function M.invite(full)
+    if active then return (not full and active.code) or active.invite end
 end
 
 function M.join(invitation)
-    invitation = invitation or vim.fn.inputsecret('Collab invitation: ')
+    invitation = invitation or vim.fn.inputsecret('Collab code or invitation: ')
     if invitation ~= '' then start(false, vim.trim(invitation)) end
 end
 
 function M.leave()
     local s = active
     if not s then return end
-    if s.peer then send(s, { 'leave' }) else pcall(vim.fn.jobstop, s.channel) end
+    send(s, { 'leave' })
     finish(s, 'Left session')
 end
 

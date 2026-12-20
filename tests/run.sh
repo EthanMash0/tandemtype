@@ -16,13 +16,13 @@ else
     unset COLLAB_TEST_PIPE_DIR
     "${build[@]}"
 fi
+export XDG_RUNTIME_DIR="$COLLAB_TEST_DIR"
 python3 tests/stdio.py
 run_editor() {
     local role="$1"
     mkdir "$COLLAB_TEST_DIR/$role"
-    export XDG_RUNTIME_DIR="$COLLAB_TEST_DIR/$role"
-    export XDG_STATE_HOME="$XDG_RUNTIME_DIR"
-    export NVIM_LOG_FILE="$XDG_RUNTIME_DIR/nvim.log"
+    export XDG_STATE_HOME="$COLLAB_TEST_DIR/$role"
+    export NVIM_LOG_FILE="$XDG_STATE_HOME/nvim.log"
     timeout 30s nvim --clean --headless -i NONE -n -l tests/pair.lua "$role" > "$COLLAB_TEST_DIR/$role.log" 2>&1
 }
 run_editor host &

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_DOCS: usize = 16;
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub type Id = u32;
 
 pub fn check_label(label: &str) -> Result<()> {

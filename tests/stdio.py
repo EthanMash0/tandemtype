@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+from pathlib import Path
 import select
 import subprocess
 
@@ -34,16 +35,22 @@ def receive(child, kind):
 
 with daemon() as host:
     send(host, "host", 0, "alice", "127.0.0.1:0")
-    receive(host, "invite")
+    full, code = receive(host, "invite")
+    assert len(full.split("/")[1]) == 22
+    assert len(code) == 6 and code.isdigit()
+    path = Path(os.environ["XDG_RUNTIME_DIR"]) / f"collab-{code}.invite"
+    assert path.stat().st_mode & 0o777 == 0o600
     host.stdin.close()
     assert host.wait(timeout=3) == 0
+    assert not path.exists()
 
 with daemon() as host, daemon() as guest:
     send(host, "host", 0, "alice", "127.0.0.1:0")
-    invite, = receive(host, "invite")
-    send(guest, "join", 0, "bob", invite)
+    invite, code = receive(host, "invite")
+    send(guest, "join", 0, "bob", code)
     assert receive(host, "connected") == ["bob"]
     assert receive(guest, "connected") == ["alice"]
+    assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / f"collab-{code}.invite").exists()
     send(host, "share", 1, "example", "abc")
     assert receive(guest, "open") == [1, "example", "abc"]
     send(guest, "lines", 1, 0, 1, ["ab🦀c"])
