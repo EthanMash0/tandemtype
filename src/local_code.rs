@@ -35,7 +35,7 @@ impl LocalCode {
             let mut random = [0; 4];
             rand_bytes(&mut random)?;
             let digits = format!("{:06}", u32::from_be_bytes(random) % 1_000_000);
-            let path = dir.join(format!("collab-{digits}.invite"));
+            let path = dir.join(format!("tandemtype-{digits}.invite"));
             let file = match OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -66,7 +66,7 @@ pub fn resolve(digits: &str) -> Result<String> {
         digits.len() == 6 && digits.bytes().all(|c| c.is_ascii_digit()),
         "expected six digits"
     );
-    let path = private_runtime()?.join(format!("collab-{digits}.invite"));
+    let path = private_runtime()?.join(format!("tandemtype-{digits}.invite"));
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file()

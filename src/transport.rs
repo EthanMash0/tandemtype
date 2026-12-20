@@ -27,7 +27,7 @@ use tokio_native_tls::{
 };
 
 const HANDSHAKE: Duration = Duration::from_secs(15);
-const DOMAIN: &str = "collab.invalid";
+const DOMAIN: &str = "tandemtype.invalid";
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 type Socket = Box<dyn Stream>;
@@ -98,6 +98,7 @@ type Secret = [u8; 16];
 fn proof(secret: &Secret, role: &[u8], endpoint: &[u8], challenge: &[u8; 32]) -> Result<Vec<u8>> {
     let key = PKey::hmac(secret)?;
     let mut mac = Signer::new(MessageDigest::sha256(), &key)?;
+    // Fixed protocol v2 prefix. Changing it would invalidate existing peer handshakes.
     mac.update(b"collab/v2/")?;
     mac.update(role)?;
     mac.update(endpoint)?;
@@ -294,12 +295,12 @@ pub async fn join(invite: &str, name: String) -> Result<(Connection, String)> {
 
 fn pipes_enabled() -> bool {
     cfg!(all(target_os = "linux", feature = "test-pipes"))
-        && std::env::var_os("COLLAB_TEST_PIPE_DIR").is_some()
+        && std::env::var_os("TANDEMTYPE_TEST_PIPE_DIR").is_some()
 }
 #[cfg(all(target_os = "linux", feature = "test-pipes"))]
 fn pipe(host: bool) -> Result<Socket> {
     use tokio::net::unix::pipe::OpenOptions;
-    let dir = std::path::PathBuf::from(std::env::var_os("COLLAB_TEST_PIPE_DIR").unwrap());
+    let dir = std::path::PathBuf::from(std::env::var_os("TANDEMTYPE_TEST_PIPE_DIR").unwrap());
     let (rx, tx) = if host { ("in", "out") } else { ("out", "in") };
     let mut options = OpenOptions::new();
     options.read_write(true);

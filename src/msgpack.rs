@@ -85,7 +85,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let v = serde_json::json!([2, "collab", ["host", 1234567, true, null, "👋"]]);
+        let v = serde_json::json!([2, "tandemtype", ["host", 1234567, true, null, "👋"]]);
         let mut buf = Vec::new();
         write(&mut buf, &v).unwrap();
         assert_eq!(read(&mut buf.as_slice()).unwrap(), v);

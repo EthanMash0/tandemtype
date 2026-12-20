@@ -1,5 +1,5 @@
 local api = vim.api
-local presence = require('collab.presence')
+local presence = require('tandemtype.presence')
 local M = {}
 local active
 local root = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h:h')
@@ -12,14 +12,14 @@ end
 function M.binary()
     if options.cmd then return options.cmd end
     for _, build in ipairs({ 'release', 'debug' }) do
-        local path = vim.fs.joinpath(root, 'target', build, 'collab')
+        local path = vim.fs.joinpath(root, 'target', build, 'tandemtype')
         if vim.fn.executable(path) == 1 then return path end
     end
-    return 'collab'
+    return 'tandemtype'
 end
 
 local function notify(msg, level)
-    vim.notify('Collab • ' .. msg, level or vim.log.levels.INFO)
+    vim.notify('TandemType • ' .. msg, level or vim.log.levels.INFO)
 end
 
 local function pending(s)
@@ -49,7 +49,7 @@ local function abort(s, reason)
 end
 
 local function send(s, args)
-    local ok, err = pcall(vim.rpcnotify, s.channel, 'collab', unpack(args))
+    local ok, err = pcall(vim.rpcnotify, s.channel, 'tandemtype', unpack(args))
     if not ok then vim.schedule(function() abort(s, tostring(err)) end) end
 end
 
@@ -130,7 +130,7 @@ local function open(s, id, label, text)
     local bo = vim.bo[buf]
     bo.swapfile, bo.undofile, bo.modeline = false, false, false
     bo.bufhidden = 'hide'
-    vim.b[buf].collab_label = label
+    vim.b[buf].tandemtype_label = label
     -- Undo should never roll back the initial snapshot to a vacant buffer.
     local undo = bo.undolevels
     bo.undolevels = -1
@@ -138,7 +138,7 @@ local function open(s, id, label, text)
     bo.undolevels = undo
     attach(s, buf, id, label)
     if vim.tbl_count(s.docs) == 1 then display(buf) end
-    notify('Shared ' .. label .. '  (:CollabFiles)')
+    notify('Shared ' .. label .. '  (:TandemFiles)')
 end
 
 local function patch(s, id, generation, edits)
@@ -164,9 +164,9 @@ local function handle(s, event)
         s.invite = event[2]
         if type(event[3]) == 'string' then
             s.code = event[3]
-            notify('Join locally with :CollabJoin ' .. s.code)
+            notify('Join locally with :TandemJoin ' .. s.code)
         else
-            notify('Waiting for a peer. :CollabInvite! copies the invitation, :CollabInvite displays it.')
+            notify('Waiting for a peer. :TandemInvite! copies the invitation, :TandemInvite displays it.')
         end
     elseif kind == 'connected' then
         s.peer, s.invite, s.code = event[2], nil, nil
@@ -213,11 +213,11 @@ end
 
 local function start(host, arg)
     assert(vim.fn.has('nvim-0.13') == 1, 'Requires Neovim 0.13+')
-    assert(not active, 'Use :CollabLeave before starting another session')
+    assert(not active, 'Use :TandemLeave before starting another session')
     local buf = api.nvim_get_current_buf()
     if host then assert(eligible(buf), 'Choose a named, editable text buffer') end
     local cmd = M.binary()
-    assert(vim.fn.executable(cmd) == 1, 'Build collab with cargo build --release or set setup({cmd=...})')
+    assert(vim.fn.executable(cmd) == 1, 'Build tandemtype with cargo build --release or set setup({cmd=...})')
     local s = { host = host, first = buf, path = api.nvim_buf_get_name(buf), docs = {}, buffers = {} }
     s.channel = vim.fn.jobstart({ cmd, 'nvim' }, {
         rpc = true,
@@ -225,9 +225,9 @@ local function start(host, arg)
             vim.schedule(function() finish(s, 'Daemon exited (' .. code .. ')', true) end)
         end,
     })
-    assert(s.channel > 0, 'Failed to start collab')
+    assert(s.channel > 0, 'Failed to start tandemtype')
     active = s
-    s.group = api.nvim_create_augroup('CollabSession', { clear = true })
+    s.group = api.nvim_create_augroup('TandemSession', { clear = true })
     api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'BufEnter', 'ModeChanged' }, {
         group = s.group, callback = function() cursor(s) end,
     })
@@ -248,7 +248,7 @@ function M.invite(full)
 end
 
 function M.join(invitation)
-    invitation = invitation or vim.fn.inputsecret('Collab code or invitation: ')
+    invitation = invitation or vim.fn.inputsecret('TandemType code or invitation: ')
     if invitation ~= '' then start(false, vim.trim(invitation)) end
 end
 

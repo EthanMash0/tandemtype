@@ -10,7 +10,7 @@ import subprocess
 @contextlib.contextmanager
 def daemon():
     child = subprocess.Popen(
-        [f"target/{os.environ.get('COLLAB_PROFILE', 'debug')}/collab", "json"],
+        [f"target/{os.environ.get('TANDEMTYPE_PROFILE', 'debug')}/tandemtype", "json"],
         text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
     try:
@@ -38,7 +38,7 @@ with daemon() as host:
     full, code = receive(host, "invite")
     assert len(full.split("/")[1]) == 22
     assert len(code) == 6 and code.isdigit()
-    path = Path(os.environ["XDG_RUNTIME_DIR"]) / f"collab-{code}.invite"
+    path = Path(os.environ["XDG_RUNTIME_DIR"]) / f"tandemtype-{code}.invite"
     assert path.stat().st_mode & 0o777 == 0o600
     host.stdin.close()
     assert host.wait(timeout=3) == 0
@@ -50,7 +50,7 @@ with daemon() as host, daemon() as guest:
     send(guest, "join", 0, "bob", code)
     assert receive(host, "connected") == ["bob"]
     assert receive(guest, "connected") == ["alice"]
-    assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / f"collab-{code}.invite").exists()
+    assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / f"tandemtype-{code}.invite").exists()
     send(host, "share", 1, "example", "abc")
     assert receive(guest, "open") == [1, "example", "abc"]
     send(guest, "lines", 1, 0, 1, ["ab🦀c"])

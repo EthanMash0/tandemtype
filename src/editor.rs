@@ -39,7 +39,7 @@ impl Editor {
             let rpc = json!([
                 2,
                 "nvim_exec_lua",
-                ["require('collab')._event(...)", [self.channel, event]]
+                ["require('tandemtype')._event(...)", [self.channel, event]]
             ]);
             msgpack::write(&mut out, &rpc)?;
         } else {
@@ -55,8 +55,8 @@ fn read(input: &mut impl BufRead, nvim: bool) -> Result<Value> {
     if nvim {
         let mut v = msgpack::read(input)?;
         ensure!(
-            v[0] == 2 && v[1] == "collab" && v[2].is_array(),
-            "expected collab notification"
+            v[0] == 2 && v[1] == "tandemtype" && v[2].is_array(),
+            "expected tandemtype notification"
         );
         Ok(v[2].take())
     } else {

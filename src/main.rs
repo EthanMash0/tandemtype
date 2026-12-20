@@ -3,19 +3,19 @@ mod msgpack;
 
 use anyhow::{Context, Result, bail, ensure};
 use editor::Editor;
-use live_file_collaborator::{
+use serde_json::{Value, from_value, json};
+use std::{collections::HashMap, time::Duration};
+use tandemtype::{
     document::{Document, Point, offset},
     protocol::{Id, MAX_DOCS, Message, Splice, check_label},
     transport::{self, Connection, Host},
 };
-use serde_json::{Value, from_value, json};
-use std::{collections::HashMap, time::Duration};
 use tokio::{
     sync::mpsc,
     time::{interval, timeout},
 };
 
-const HELP: &str = "collab - live pair editing\n\n  collab nvim   Neovim MessagePack-RPC over stdio\n  collab json   JSON lines over stdio (see docs/protocol.md)\n\nIn Neovim use :CollabHost and :CollabJoin.";
+const HELP: &str = "TandemType - live pair editing\n\n  tandemtype nvim   Neovim MessagePack-RPC over stdio\n  tandemtype json   JSON lines over stdio (see docs/protocol.md)\n\nIn Neovim use :TandemHost and :TandemJoin.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -27,7 +27,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Some("--version" | "-V") => {
-            println!("collab {}", env!("CARGO_PKG_VERSION"));
+            println!("tandemtype {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         _ => bail!("{HELP}"),

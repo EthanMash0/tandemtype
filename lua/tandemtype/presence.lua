@@ -1,11 +1,11 @@
 local api = vim.api
 local M = {}
-local ns = api.nvim_create_namespace('collab')
+local ns = api.nvim_create_namespace('tandemtype')
 
 function M.colors()
-    api.nvim_set_hl(0, 'CollabCursor', { default = true, link = 'Cursor' })
-    api.nvim_set_hl(0, 'CollabName', { default = true, link = 'DiagnosticVirtualTextInfo' })
-    api.nvim_set_hl(0, 'CollabSelection', { default = true, link = 'Visual' })
+    api.nvim_set_hl(0, 'TandemCursor', { default = true, link = 'Cursor' })
+    api.nvim_set_hl(0, 'TandemName', { default = true, link = 'DiagnosticVirtualTextInfo' })
+    api.nvim_set_hl(0, 'TandemSelection', { default = true, link = 'Visual' })
 end
 
 local function line(buf, row)
@@ -54,20 +54,20 @@ function M.draw(session, buf, point, selection)
     if selection and selection ~= vim.NIL then
         local a, b = unpack(selection)
         api.nvim_buf_set_extmark(buf, ns, a[1], a[2], {
-            end_row = b[1], end_col = b[2], hl_group = 'CollabSelection', priority = 150,
+            end_row = b[1], end_col = b[2], hl_group = 'TandemSelection', priority = 150,
         })
     end
     local row, col = unpack(point)
     local text = line(buf, row)
     local opts = {
-        virt_text = { { ' ' .. session.peer .. ' ', 'CollabName' } },
+        virt_text = { { ' ' .. session.peer .. ' ', 'TandemName' } },
         virt_text_pos = 'eol', priority = 200,
     }
     if col < #text then
         opts.end_col = after_char(text, col)
-        opts.hl_group = 'CollabCursor'
+        opts.hl_group = 'TandemCursor'
     else
-        table.insert(opts.virt_text, 1, { '▏', 'CollabCursor' })
+        table.insert(opts.virt_text, 1, { '▏', 'TandemCursor' })
     end
     session.mark = api.nvim_buf_set_extmark(buf, ns, row, col, opts)
 end

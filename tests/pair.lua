@@ -1,11 +1,11 @@
 local api = vim.api
-local root, dir = vim.env.COLLAB_ROOT, vim.env.COLLAB_TEST_DIR
+local root, dir = vim.env.TANDEMTYPE_ROOT, vim.env.TANDEMTYPE_TEST_DIR
 vim.opt.rtp:prepend(root)
-vim.cmd.runtime('plugin/collab.lua')
-local c = require('collab')
+vim.cmd.runtime('plugin/tandemtype.lua')
+local c = require('tandemtype')
 local host = arg[1] == 'host'
 local role = arg[1]
-c.setup({ cmd = root .. '/target/' .. vim.env.COLLAB_PROFILE .. '/collab', name = role })
+c.setup({ cmd = root .. '/target/' .. vim.env.TANDEMTYPE_PROFILE .. '/tandemtype', name = role })
 local function wait(label, test)
     assert(vim.wait(5000, test, 10), role .. ' timed out waiting for ' .. label .. ' (' .. c.status() .. ')')
 end
@@ -31,34 +31,34 @@ local function paste()
     return { { value }, 'v' }
 end
 vim.g.clipboard = {
-    name = 'collab-test', cache_enabled = 0,
+    name = 'tandemtype-test', cache_enabled = 0,
     copy = { ['+'] = copy, ['*'] = copy },
     paste = { ['+'] = paste, ['*'] = paste },
 }
 if host then
     api.nvim_buf_set_name(0, dir .. '/demo.txt')
     api.nvim_buf_set_lines(0,0,-1,false,{'hello 🦀', 'next line'})
-    vim.cmd.CollabHost()
+    vim.cmd.TandemHost()
     wait('invite', c.invite)
     assert(c.invite():match('^%d%d%d%d%d%d$'))
-    if vim.env.COLLAB_LOCAL then
+    if vim.env.TANDEMTYPE_LOCAL then
         signal('invite', c.invite())
     else
-        vim.cmd('CollabInvite!')
+        vim.cmd('TandemInvite!')
         assert(await('invite') == c.invite(true))
     end
 else
     local invite = await('invite')
-    if vim.env.COLLAB_LOCAL then
-        vim.cmd('CollabJoin ' .. invite)
-    elseif vim.env.COLLAB_PROMPT then
+    if vim.env.TANDEMTYPE_LOCAL then
+        vim.cmd('TandemJoin ' .. invite)
+    elseif vim.env.TANDEMTYPE_PROMPT then
         vim.schedule(function()
             api.nvim_paste(invite, true, -1)
             api.nvim_feedkeys(vim.keycode('<CR>'), 'n', false)
         end)
-        vim.cmd('CollabJoin')
+        vim.cmd('TandemJoin')
     else
-        vim.cmd('CollabJoin!')
+        vim.cmd('TandemJoin!')
     end
     wait('shared file', function() return text() == initial end)
 end
@@ -149,7 +149,7 @@ if host then
     vim.cmd('enew')
     api.nvim_buf_set_name(0, dir .. '/another.txt')
     api.nvim_buf_set_lines(0, 0, -1, true, {'second'})
-    vim.cmd.CollabShare()
+    vim.cmd.TandemShare()
     wait('second file edit', function() return text() == 'second!' end)
     assert(text(buf) == 'a🦀b\nother\ntail')
     signal('done')
@@ -167,8 +167,8 @@ else
     await('lines')
     assert(text() == 'a🦀b\nother\ntail', text())
     local panel
-    if vim.env.COLLAB_PANELS then
-        vim.opt.rtp:prepend(vim.env.COLLAB_PANELS)
+    if vim.env.TANDEMTYPE_PANELS then
+        vim.opt.rtp:prepend(vim.env.TANDEMTYPE_PANELS)
         vim.cmd.cd(dir)
         local panels = require('nvim-panels')
         panels.setup({ trash_path = dir .. '/trash', layout = { bottom = { hidden = true } } })
@@ -182,7 +182,7 @@ else
         api.nvim_set_current_buf(panel)
     end
     signal('panel')
-    local ns = api.nvim_get_namespaces().collab
+    local ns = api.nvim_get_namespaces().tandemtype
     wait('cursor and selection', function()
         local marks = api.nvim_buf_get_extmarks(buf,ns,0,-1,{details=true})
         if #marks ~= 2 then return false end
@@ -206,7 +206,7 @@ else
     local second
     wait('second file', function()
         for _, b in ipairs(api.nvim_list_bufs()) do
-            if vim.b[b].collab_label == 'another.txt' then second = b end
+            if vim.b[b].tandemtype_label == 'another.txt' then second = b end
         end
         return second ~= nil
     end)
