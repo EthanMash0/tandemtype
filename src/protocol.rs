@@ -1,9 +1,10 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use yrs::StickyIndex;
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_DOCS: usize = 16;
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub type Id = u32;
 
 pub fn check_label(label: &str) -> Result<()> {
@@ -20,25 +21,17 @@ pub fn check_text(text: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Splice {
-    pub start: usize,
-    pub end: usize,
-    pub text: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Message {
     Open {
         id: Id,
         label: String,
-        text: String,
+        update: String,
     },
     Edit {
         id: Id,
-        seen: u64,
-        change: Splice,
+        update: String,
     },
     Ack {
         id: Id,
@@ -46,9 +39,8 @@ pub enum Message {
     },
     Cursor {
         id: Id,
-        seen: u64,
-        point: usize,
-        selection: Option<[usize; 2]>,
+        point: StickyIndex,
+        selection: Option<[StickyIndex; 2]>,
     },
     Away,
     Ping,

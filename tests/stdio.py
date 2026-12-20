@@ -53,7 +53,7 @@ with daemon() as host, daemon() as guest:
     assert not (Path(os.environ["XDG_RUNTIME_DIR"]) / f"tandemtype-{code}.invite").exists()
     send(host, "share", 1, "example", "abc")
     assert receive(guest, "open") == [1, "example", "abc"]
-    send(guest, "lines", 1, 0, 1, ["ab🦀c"])
+    send(guest, "bytes", 1, 2, 0, "🦀")
     assert receive(host, "patch") == [1, 0, [[[0, 2], [0, 2], "🦀"]]]
     send(host, "applied", 1, 0, True)
     assert receive(guest, "synced") == [1, 1]

@@ -8,6 +8,7 @@ local function command(name, callback, opts)
     end, opts or {})
 end
 
+command('Build', function(c) c.build() end)
 command('Host', function(c, args) c.host(args.args) end, { nargs = '?' })
 command('Invite', function(c, args)
     local invitation = assert(c.invite(args.bang), 'No pending invitation')

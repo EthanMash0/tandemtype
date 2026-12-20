@@ -12,7 +12,7 @@ function M.check()
         vim.health.ok('Daemon found at ' .. vim.fn.exepath(cmd))
     else
         vim.health.error('Daemon unavailable', {
-            'Run cargo build --release --locked in the plugin directory',
+            'Run :TandemBuild to compile the installed plugin',
             'Or set require("tandemtype").setup({cmd = "/path/to/tandemtype"})',
         })
     end

@@ -86,27 +86,35 @@ local function synced()
     wait('synced',function() return not c.status():find('syncing') end)
 end
 
--- Freeze the first inbound patch until after a local keystroke. The
--- adapter must reject it as stale, and the daemon must retry the rebase.
-if host then
-    local handle = c._event
-    c._event = function(channel, event)
-        if event[1] == 'patch' then
-            c._event = handle
-            api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'H' })
+-- Force the first incoming patch to become stale by typing locally
+-- before acknowledging it. Both editors must converge after the retry.
+local function race(name, host_edit, guest_edit, expected)
+    if host then
+        local handle = c._event
+        c._event = function(channel, event)
+            if event[1] == 'patch' then
+                c._event = handle
+                host_edit()
+            end
+            handle(channel, event)
         end
-        handle(channel, event)
+        signal(name)
+    else
+        await(name)
+        guest_edit()
     end
-    signal('race')
-else
-    await('race')
-    api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'G' })
+    wait(expected, function() return text() == expected end)
+    synced()
+    barrier(name .. '-ok')
 end
-wait('rebased text', function() return text() == 'HGhello big 🦀\nnext line!' end)
-synced()
-barrier('rebased')
 
--- Two bursts with many unacknowledged local edits.
+race('simultaneous', function()
+    api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'H' })
+end, function()
+    api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'G' })
+end, 'HGhello big 🦀\nnext line!')
+
+-- Two bursts of byte events before either editor returns to the event loop.
 for _ = 1, 75 do
     api.nvim_buf_set_text(buf,0,0,0,0,{host and 'A' or 'B'})
 end
@@ -117,6 +125,31 @@ assert(prefix and #prefix == 150 and #prefix:gsub('A','') == 75, text())
 signal(role .. '-text', prefix)
 assert(await((host and 'guest' or 'host') .. '-text') == prefix)
 
+-- A line diff that consumes the common prefix would put X too early.
+if host then
+    api.nvim_buf_set_lines(buf, 0, -1, true, { 'aaa' })
+    synced()
+end
+race('repeated', function()
+    vim.cmd('normal! 0ia')
+end, function()
+    assert(text() == 'aaa', text())
+    api.nvim_buf_set_text(buf, 0, 1, 0, 1, { 'X' })
+end, 'aaXaa')
+
+-- A single batch has two separate insertions around a peer replacement.
+if host then
+    api.nvim_buf_set_lines(buf, 0, -1, true, { 'βββ' })
+    synced()
+end
+race('multibyte', function()
+    api.nvim_buf_set_text(buf, 0, 0, 0, 0, { 'β' })
+    api.nvim_buf_set_text(buf, 0, 8, 0, 8, { 'β' })
+end, function()
+    assert(text() == 'βββ', text())
+    api.nvim_buf_set_text(buf, 0, 2, 0, 4, { '🦀' })
+end, 'ββ🦀ββ')
+
 -- Verify line deletions, insertion at EOF, multiline replacement, and
 -- a cursor drawn in a hidden buffer while a panel has focus.
 if host then
@@ -125,10 +158,19 @@ if host then
     signal('empty')
     await('typed')
     assert(text() == 'αβ 🦀\nhello', text())
+    vim.bo[buf].undolevels = vim.bo[buf].undolevels
     vim.cmd('normal! ggJ')
     synced()
     signal('joined')
     await('joined-ok')
+    vim.cmd('silent undo')
+    synced()
+    signal('undone')
+    await('undone-ok')
+    vim.cmd('silent redo')
+    synced()
+    signal('redone')
+    await('redone-ok')
     api.nvim_buf_set_lines(buf, 0, -1, true, { 'a', 'b', 'z' })
     api.nvim_buf_set_lines(buf, 2, 3, true, {})
     api.nvim_buf_set_lines(buf, 2, 2, true, { 'tail' })
@@ -164,6 +206,12 @@ else
     await('joined')
     assert(text() == 'αβ 🦀 hello', text())
     signal('joined-ok')
+    await('undone')
+    assert(text() == 'αβ 🦀\nhello', text())
+    signal('undone-ok')
+    await('redone')
+    assert(text() == 'αβ 🦀 hello', text())
+    signal('redone-ok')
     await('lines')
     assert(text() == 'a🦀b\nother\ntail', text())
     local panel

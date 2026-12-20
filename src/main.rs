@@ -2,12 +2,13 @@ mod editor;
 mod msgpack;
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use editor::Editor;
 use serde_json::{Value, from_value, json};
 use std::{collections::HashMap, time::Duration};
 use tandemtype::{
-    document::{Document, Point, offset},
-    protocol::{Id, MAX_DOCS, Message, Splice, check_label},
+    document::{Document, Point, Proposal},
+    protocol::{Id, MAX_DOCS, Message, check_label},
     transport::{self, Connection, Host},
 };
 use tokio::{
@@ -75,19 +76,13 @@ async fn run(editor: &mut Editor) -> Result<()> {
     Session::new(editor, host, stream).run().await
 }
 
-struct Proposal {
-    id: Id,
-    change: Splice,
-    next: Document,
-}
-
 struct Session<'a> {
     editor: &'a mut Editor,
     host: bool,
     docs: HashMap<Id, Document>,
     // While an editor patch is in flight, keep accepting local typing.
     // Pause consumption of ordered peer messages until accepted or retried.
-    proposal: Option<Proposal>,
+    proposal: Option<(Id, Proposal)>,
     incoming: mpsc::Receiver<Result<Message>>,
     outgoing: tokio::io::WriteHalf<Connection>,
 }
@@ -153,14 +148,13 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn open(&mut self, id: Id, label: &str, text: &str) -> Result<()> {
+    fn open(&mut self, id: Id, label: &str, doc: Document) -> Result<()> {
         check_label(label)?;
         ensure!(
             self.docs.len() < MAX_DOCS && id as usize == self.docs.len() + 1,
             "session full or unexpected document ID"
         );
-        self.docs
-            .insert(id, Document::new(text.to_owned(), self.host)?);
+        self.docs.insert(id, doc);
         Ok(())
     }
 
@@ -168,25 +162,24 @@ impl<'a> Session<'a> {
         self.docs.get_mut(&id).context("unknown document")
     }
 
-    fn propose(&mut self, id: Id, change: Splice) -> Result<()> {
-        let (next, patches) = self.doc(id)?.prepare(&change)?;
+    fn propose(&mut self, id: Id, update: Vec<u8>) -> Result<()> {
+        let proposal = self.doc(id)?.prepare(update)?;
         self.editor
-            .emit(json!(["patch", id, next.generation, patches]))?;
-        self.proposal = Some(Proposal { id, change, next });
+            .emit(json!(["patch", id, proposal.generation, proposal.patches]))?;
+        self.proposal = Some((id, proposal));
         Ok(())
     }
 
     fn remote(&mut self, msg: Message) -> Result<()> {
         match msg {
-            Message::Open { id, label, text } => {
+            Message::Open { id, label, update } => {
                 ensure!(!self.host, "guests cannot open documents");
-                self.open(id, &label, &text)?;
-                self.editor.emit(json!(["open", id, label, text]))?;
+                let doc = Document::guest(&B64.decode(update)?)?;
+                self.open(id, &label, doc)?;
+                self.editor
+                    .emit(json!(["open", id, label, self.docs[&id].text()]))?;
             }
-            Message::Edit { id, seen, change } => {
-                self.doc(id)?.acknowledge(seen)?;
-                self.propose(id, change)?;
-            }
+            Message::Edit { id, update } => self.propose(id, B64.decode(update)?)?,
             Message::Ack { id, seen } => {
                 let doc = self.doc(id)?;
                 doc.acknowledge(seen)?;
@@ -197,17 +190,16 @@ impl<'a> Session<'a> {
             }
             Message::Cursor {
                 id,
-                seen,
                 point,
                 selection,
             } => {
                 let doc = self.doc(id)?;
-                doc.acknowledge(seen)?;
-                let point = doc.project(point)?;
+                let point = doc.project(&point)?;
                 let selection = match selection {
                     Some([start, end]) => {
-                        ensure!(start <= end, "invalid selection");
-                        Some([doc.project(start)?, doc.project(end)?])
+                        let range = [doc.project(&start)?, doc.project(&end)?];
+                        ensure!(range[0] <= range[1], "invalid selection");
+                        Some(range)
                     }
                     None => None,
                 };
@@ -226,14 +218,24 @@ impl<'a> Session<'a> {
             "share" => {
                 ensure!(self.host, "only the host can share");
                 let (_, id, label, text): (String, Id, String, String) = from_value(msg)?;
-                self.open(id, &label, &text)?;
-                Message::Open { id, label, text }
+                let doc = Document::host(&text)?;
+                let update = B64.encode(doc.snapshot());
+                self.open(id, &label, doc)?;
+                Message::Open { id, label, update }
             }
-            "lines" => {
-                let (_, id, first, last, lines): (String, Id, usize, usize, Vec<String>) =
-                    from_value(msg)?;
+            "bytes" => {
+                #[derive(serde::Deserialize)]
+                struct Bytes(
+                    String,
+                    Id,
+                    usize,
+                    usize,
+                    String,
+                    #[serde(default)] Vec<[usize; 3]>,
+                );
+                let Bytes(_kind, id, start, removed, text, spans) = from_value(msg)?;
                 let doc = self.doc(id)?;
-                let Some(change) = doc.lines(first, last, lines)? else {
+                let Some(update) = doc.bytes(start, removed, &text, &spans)? else {
                     if doc.is_synced() {
                         let generation = doc.generation;
                         self.editor.emit(json!(["synced", id, generation]))?;
@@ -242,15 +244,15 @@ impl<'a> Session<'a> {
                 };
                 Message::Edit {
                     id,
-                    seen: doc.seen,
-                    change,
+                    update: B64.encode(update),
                 }
             }
             "applied" => {
                 let (_, id, generation, ok): (String, Id, u64, bool) = from_value(msg)?;
-                let proposal = self.proposal.take().context("unexpected confirmation")?;
+                let (expected, proposal) =
+                    self.proposal.take().context("unexpected confirmation")?;
                 ensure!(
-                    proposal.id == id && proposal.next.generation == generation,
+                    expected == id && proposal.generation == generation,
                     "unexpected patch"
                 );
                 let doc = self.doc(id)?;
@@ -259,24 +261,21 @@ impl<'a> Session<'a> {
                         generation != doc.generation,
                         "patch rejected without a concurrent edit"
                     );
-                    self.propose(id, proposal.change)?;
+                    self.propose(id, proposal.update)?;
                     return Ok(None);
                 }
-                ensure!(generation == doc.generation, "stale patch accepted");
-                *doc = proposal.next;
+                doc.commit(proposal)?;
                 Message::Ack { id, seen: doc.seen }
             }
             "cursor" => {
                 type Cursor = (String, Id, Point, Option<[Point; 2]>);
                 let (_, id, point, selection): Cursor = from_value(msg)?;
                 let doc = self.doc(id)?;
-                let text = doc.text();
                 Message::Cursor {
                     id,
-                    seen: doc.seen,
-                    point: offset(text, point)?,
+                    point: doc.anchor(point)?,
                     selection: match selection {
-                        Some([a, b]) => Some([offset(text, a)?, offset(text, b)?]),
+                        Some([a, b]) => Some([doc.anchor(a)?, doc.anchor(b)?]),
                         None => None,
                     },
                 }

@@ -22,6 +22,23 @@ local function notify(msg, level)
     vim.notify('TandemType • ' .. msg, level or vim.log.levels.INFO)
 end
 
+local building = false
+function M.build()
+    assert(not building, 'A build is already running')
+    assert(vim.fn.executable('cargo') == 1, 'Install Rust and Cargo to build TandemType')
+    vim.system({ 'cargo', 'build', '--release', '--locked' }, { cwd = root, text = true },
+        vim.schedule_wrap(function(result)
+            building = false
+            if result.code == 0 then
+                notify('Built the daemon. Run :checkhealth tandemtype to verify.')
+            else
+                notify('Build failed\n' .. (result.stderr or ''), vim.log.levels.ERROR)
+            end
+        end))
+    building = true
+    notify('Building the daemon…')
+end
+
 local function pending(s)
     for _, doc in pairs(s.docs) do
         if doc.synced ~= doc.generation then return true end
@@ -53,6 +70,45 @@ local function send(s, args)
     if not ok then vim.schedule(function() abort(s, tostring(err)) end) end
 end
 
+-- The offset past the last line depends on 'eol' and 'fixeol'. The
+-- protocol shares only the visible text, with LF between lines.
+local function size(buf)
+    local last = api.nvim_buf_line_count(buf) - 1
+    return api.nvim_buf_get_offset(buf, last) + #api.nvim_buf_get_lines(buf, last, -1, true)[1]
+end
+
+local function flush(s, doc)
+    local batch = doc.batch
+    if not batch or s.invalid then return end
+    local buf = doc.buf
+    local count = api.nvim_buf_line_count(buf)
+    local length = size(buf)
+    -- Ordinary typing can send just the inserted bytes. Avoid round-tripping
+    -- the surrounding lines, especially in files with very long lines.
+    if #batch.spans == 1 and batch.inline and batch.first < count then
+        local at, removed, added = unpack(batch.spans[1])
+        local col = at - api.nvim_buf_get_offset(buf, batch.first)
+        if col >= 0 and doc.size - removed + added == length then
+            local line = api.nvim_buf_get_lines(buf, batch.first, batch.first + 1, true)[1]
+            if col + added <= #line then
+                doc.batch, doc.size = nil, length
+                send(s, { 'bytes', doc.id, at, removed, line:sub(col + 1, col + added) })
+                return
+            end
+        end
+    end
+    -- Include adjacent separators when an operation adds or removes
+    -- whole lines at the start or end of the buffer.
+    local first = math.max(0, math.min(batch.first, count) - 1)
+    local last = math.min(count, batch.last + 2)
+    local start = api.nvim_buf_get_offset(buf, first)
+    local text = table.concat(api.nvim_buf_get_lines(buf, first, last, true), '\n')
+    local removed = doc.size - length + #text
+    assert(removed >= 0 and start + removed <= doc.size, 'Inconsistent buffer byte range')
+    doc.batch, doc.size = nil, length
+    send(s, { 'bytes', doc.id, start, removed, text, batch.spans })
+end
+
 local function cursor(s)
     if s.timer then return end
     s.timer = true
@@ -61,6 +117,7 @@ local function cursor(s)
         if active ~= s or not s.peer then return end
         local doc = s.buffers[api.nvim_get_current_buf()]
         if doc then
+            flush(s, doc)
             send(s, presence.local_cursor(doc))
         else
             send(s, { 'away' })
@@ -69,7 +126,7 @@ local function cursor(s)
 end
 
 local function attach(s, buf, id, label)
-    local doc = { buf = buf, id = id, label = label, generation = 0, synced = 0 }
+    local doc = { buf = buf, id = id, label = label, generation = 0, synced = 0, size = size(buf) }
     s.docs[id], s.buffers[buf] = doc, doc
     local function invalidated()
         if active == s then
@@ -78,13 +135,26 @@ local function attach(s, buf, id, label)
         end
     end
     assert(api.nvim_buf_attach(buf, false, {
-        on_lines = function(_, b, _, first, last, new_last)
+        on_bytes = function(_, _, _, row, _, start, old_rows, _, removed, new_rows, _, added)
             if active ~= s then return true end
             if s.invalid or doc.applying then return end
-            local lines = api.nvim_buf_get_lines(b, first, new_last, true)
-            doc.generation = doc.generation + 1
-            send(s, { 'lines', id, first, last, lines })
-            cursor(s)
+            -- Some commands (notably J) report the splice before changing
+            -- the text. Capture exact byte ranges now, then read once the
+            -- command has finished. Mark stale patches immediately.
+            if not doc.batch then
+                doc.generation = doc.generation + 1
+                doc.batch = { first = row, last = row, inline = old_rows == 0 and new_rows == 0, spans = {} }
+                vim.schedule(function()
+                    if active ~= s or s.invalid then return end
+                    local ok, err = pcall(flush, s, doc)
+                    if not ok then return abort(s, tostring(err)) end
+                    cursor(s)
+                end)
+            end
+            local batch = doc.batch
+            batch.first = math.min(batch.first, row)
+            batch.last = math.max(batch.last + new_rows - old_rows, row + new_rows)
+            table.insert(batch.spans, { start, removed, added })
         end,
         on_detach = invalidated,
         on_reload = invalidated,
@@ -143,6 +213,7 @@ end
 
 local function patch(s, id, generation, edits)
     local doc = s.docs[id]
+    flush(s, doc)
     -- The editor may have changed since Rust computed the patch. Request
     -- a rebase, leaving the user's keystrokes intact.
     local current = generation == doc.generation
@@ -153,6 +224,7 @@ local function patch(s, id, generation, edits)
             api.nvim_buf_set_text(doc.buf, a[1], a[2], b[1], b[2], vim.split(text, '\n', { plain = true }))
         end
         doc.applying = false
+        doc.size = size(doc.buf)
     end
     send(s, { 'applied', id, generation, current })
     if current then cursor(s) end
@@ -217,7 +289,7 @@ local function start(host, arg)
     local buf = api.nvim_get_current_buf()
     if host then assert(eligible(buf), 'Choose a named, editable text buffer') end
     local cmd = M.binary()
-    assert(vim.fn.executable(cmd) == 1, 'Build tandemtype with cargo build --release or set setup({cmd=...})')
+    assert(vim.fn.executable(cmd) == 1, 'Run :TandemBuild or set setup({cmd=...})')
     local s = { host = host, first = buf, path = api.nvim_buf_get_name(buf), docs = {}, buffers = {} }
     s.channel = vim.fn.jobstart({ cmd, 'nvim' }, {
         rpc = true,
@@ -255,6 +327,7 @@ end
 function M.leave()
     local s = active
     if not s then return end
+    for _, doc in ipairs(s.docs) do flush(s, doc) end
     send(s, { 'leave' })
     finish(s, 'Left session')
 end

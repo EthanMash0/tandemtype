@@ -4,20 +4,50 @@ TandemType lets two people edit the same text live in Neovim 0.13+. Each person 
 
 This is an experimental pair editor. Start with a disposable copy or a clean Git working tree. Normal Neovim undo can reverse a collaborator's work.
 
-## Try it locally
+## Install
 
-Both users need Neovim 0.13+, a recent stable Rust toolchain with Cargo, a C compiler, pkg-config and the OpenSSL development files. Linux is the tested platform.
+Both people need Neovim 0.13+, Git, a recent stable Rust toolchain with Cargo, a C compiler, pkg-config and the OpenSSL development files. Linux is the tested platform. For a private checkout, make sure Git can access the repository from each machine.
 
-From the repository root, build once and launch the first editor.
+### Neovim's built-in package manager
 
-```sh
-cargo build --release --locked
-nvim --clean --cmd "set runtimepath^=$PWD" /tmp/tandemtype-demo.txt
+Add this to your Neovim configuration.
+
+```lua
+vim.pack.add({ 'https://github.com/EthanMash0/tandemtype' })
 ```
 
-1. Enter some text, leave insert mode and run `:TandemHost`.
+Restart Neovim, accept the install prompt and run **`:TandemBuild`**. Wait for the build to finish, then run **`:checkhealth tandemtype`**. Run `:TandemBuild` again after updating the plugin. Both peers need matching builds.
+
+### lazy.nvim
+
+Add this plugin specification. The build hook compiles the daemon in the plugin directory on install and update.
+
+```lua
+{
+    'EthanMash0/tandemtype',
+    build = 'cargo build --release --locked',
+    opts = {},
+}
+```
+
+### Optional settings
+
+The plugin works without a setup call. It uses your username for your display name and listens on loopback by default. To customize these, call `setup` after `vim.pack.add` or put the same settings in `opts` with lazy.nvim.
+
+```lua
+require('tandemtype').setup({
+    name = 'Alice',
+    bind = '127.0.0.1:0',
+})
+```
+
+The plugin looks for its own release build, then its debug build, then `tandemtype` on PATH. Set `cmd` to override the executable. The plugin installs no key mappings. Customize `TandemCursor`, `TandemName` and `TandemSelection` through your colorscheme.
+
+## Try it locally
+
+1. Open a named text file, enter some text, leave insert mode and run `:TandemHost`.
 2. The host displays a six-digit code on systems with a private Unix runtime directory. Run `:TandemInvite` to display it again.
-3. In a second terminal in the same directory, run `nvim --clean --cmd "set runtimepath^=$PWD"` with no file argument. Use `:TandemJoin 123456`, substituting your code. Both terminals must share the same account and `XDG_RUNTIME_DIR`. If no code appears, use `:TandemInvite!` on the host to copy the full invitation and `:TandemJoin!` on the guest to read the clipboard.
+3. Open a second Neovim instance with the plugin installed. Use `:TandemJoin 123456`, substituting your code. Both terminals must share the same account and `XDG_RUNTIME_DIR`. If no code appears, use `:TandemInvite!` on the host to copy the full invitation and `:TandemJoin!` on the guest to read the clipboard.
 4. Type in either editor. Try selecting text or running `:TandemJump`. The host can open another file and run `:TandemShare` to add it.
 5. Check `:TandemStatus` in both editors. Wait for `syncing` to clear, save on the host with `:write`, then run `:TandemLeave` before quitting Neovim. Force-quitting during a sync can lose pending edits.
 
@@ -31,23 +61,11 @@ The six-digit shortcut works only for loopback hosts sharing a private runtime d
 
 Anyone holding the invitation can take the guest slot. Use this with people you trust to edit your code. The listener closes after one guest connects. There is no discovery service, relay or NAT traversal.
 
-## Load with your existing configuration
-
-Put this in your Neovim startup configuration, adjusting the path to your checkout. The plugin finds the release build under the repository root, then a debug build, then `tandemtype` on PATH.
-
-```lua
-vim.opt.rtp:prepend(vim.fn.expand('~/Projects/tandemtype'))
-require('tandemtype').setup({
-    name = 'Ethan',
-    -- cmd = '/absolute/path/to/tandemtype',
-    -- bind = '127.0.0.1:0',
-})
-```
-
-Run `:checkhealth tandemtype` to verify the editor version and executable. The plugin installs no key mappings. Customize `TandemCursor`, `TandemName`, and `TandemSelection` through your colorscheme.
+## Commands
 
 | Command | Effect |
 | --- | --- |
+| `:TandemBuild` | Compile the Rust daemon in the installed plugin directory. |
 | `:TandemHost [IP:port]` | Offer the current named text buffer. Its contents at connection time include unsaved edits. |
 | `:TandemInvite[!]` | Display the local code when available, otherwise the full invitation. Add `!` to copy the full invitation. |
 | `:TandemJoin [code]` | Enter a six-digit local code or leave it out to get a hidden prompt. |
@@ -62,14 +80,23 @@ Run `:checkhealth tandemtype` to verify the editor version and executable. The p
 ## File safety and current limits
 
 - The host controls writes. The daemon exchanges text, never opens a peer-supplied path and never writes the shared files. Your own editor plugins, including autosave or formatters, still run.
-- Guest copies are unnamed, with swap, modelines and persistent undo disabled. Use `:saveas /path/to/a/new/file` to keep a local copy. Set a filetype manually if desired. The peer's label is available as `b:tandemtype_label`.
+- Guest copies are unnamed, with swap, modelines and persistent undo disabled. Use `:saveas local-copy.txt` to keep a local copy. Set a filetype manually if desired. The peer's label is available as `b:tandemtype_label`.
 - Each session supports two people and up to 16 UTF-8 buffers of 2 MiB each. Only visible lines are shared. Final-newline and line-ending options stay local. Presence supports characterwise and linewise selections.
 - Your peer can see every change in a shared buffer. Keep secrets out of shared text. Review changes before running code. Treat invitations like passwords, including in clipboard history.
 - A reload or unload of a shared buffer ends the session. A broken connection can leave unconfirmed changes. Save copies on both sides, compare them, and start a fresh session with the reconciled file. Sessions currently have no persistent history, automatic reconnect, per-author undo or directory mirroring.
 
 ## Development
 
-The Rust library contains the document model, peer messages and TLS transport. The executable bridges local editor events to that library. Neovim uses MessagePack-RPC over stdio. Other editors can use `tandemtype json`. See [the protocol and concurrency notes](docs/protocol.md).
+The Rust library uses [Yrs](https://github.com/y-crdt/y-crdt) to merge concurrent edits and track cursor positions. It also handles peer messages and TLS transport. The executable bridges local editor events to that library. Neovim uses MessagePack-RPC over stdio. Other editors can use `tandemtype json`. See [the protocol and concurrency notes](docs/protocol.md).
+
+To try a development checkout without installing it, run these commands from the repository root. For the guest, run the same Neovim command without the filename in another terminal.
+
+```sh
+cargo build --release --locked
+nvim --clean --cmd "set runtimepath^=$PWD" demo.txt
+```
+
+Run the checks from the repository root.
 
 ```sh
 cargo fmt --check

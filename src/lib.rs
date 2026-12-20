@@ -1,5 +1,5 @@
 //! Editor-independent pair editing and transport.
-mod delta;
+mod changes;
 pub mod document;
 #[cfg(unix)]
 mod local_code;
