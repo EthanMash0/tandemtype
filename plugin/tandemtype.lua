@@ -40,3 +40,15 @@ command('Files', function(c) c.files() end)
 command('Jump', function(c) c.jump() end)
 command('Follow', function(c) c.follow() end)
 command('Status', function(c) print(c.status()) end)
+
+-- Let plugin managers finish setup() before deciding who owns the daemon.
+local function check_daemon()
+    require('tandemtype.daemon').ensure()
+end
+vim.schedule(check_daemon)
+vim.api.nvim_create_autocmd('PackChanged', {
+    pattern = 'tandemtype',
+    callback = function(ev)
+        if ev.data.kind == 'update' then vim.schedule(check_daemon) end
+    end,
+})

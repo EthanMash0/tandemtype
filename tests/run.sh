@@ -17,6 +17,7 @@ else
     "${build[@]}"
 fi
 export XDG_RUNTIME_DIR="$TANDEMTYPE_TEST_DIR"
+python3 tests/build.py
 python3 tests/stdio.py
 run_editor() {
     local role="$1"

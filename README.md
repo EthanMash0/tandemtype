@@ -16,19 +16,24 @@ Add this to your Neovim configuration.
 vim.pack.add({ 'https://github.com/EthanMash0/tandemtype' })
 ```
 
-Restart Neovim, accept the install prompt and run **`:TandemBuild`**. Wait for the build to finish, then run **`:checkhealth tandemtype`**. Run `:TandemBuild` again after updating the plugin. Both peers need matching builds.
+Restart Neovim and accept the install prompt.
 
 ### lazy.nvim
 
-Add this plugin specification. The build hook compiles the daemon in the plugin directory on install and update.
+Add this plugin specification. You can remove any previous Cargo build hook.
 
 ```lua
 {
     'EthanMash0/tandemtype',
-    build = 'cargo build --release --locked',
     opts = {},
 }
 ```
+
+### Automatic daemon builds
+
+On first load, TandemType builds the release daemon in the background or verifies an existing build against the version in `Cargo.toml`. After that, it checks local file metadata on load and after `vim.pack` updates. A current build starts no subprocesses. Changes to Rust sources, the manifest or the lockfile trigger a new build. Lua-only updates skip Cargo.
+
+Keep both peers' plugins up to date. You can edit while Cargo runs. `:TandemHost` and `:TandemJoin` wait for the daemon and then start automatically. Use `:TandemStatus` to check progress or `:TandemLeave` to cancel a queued session. If a build fails, run `:checkhealth tandemtype` and retry with `:TandemBuild`.
 
 ### Optional settings
 
@@ -41,7 +46,9 @@ require('tandemtype').setup({
 })
 ```
 
-The plugin looks for its own release build, then its debug build, then `tandemtype` on PATH. Set `cmd` to override the executable. The plugin installs no key mappings. Customize `TandemCursor`, `TandemInsert`, `TandemName` and `TandemSelection` through your colorscheme.
+Set `cmd` to use your own executable and skip automatic builds. To manage builds yourself with the default lookup, set `auto_build = false`. In that mode the plugin looks for its release build, then its debug build, then `tandemtype` on PATH.
+
+The plugin installs no key mappings. Customize `TandemCursor`, `TandemInsert`, `TandemName` and `TandemSelection` through your colorscheme.
 
 ## Try it locally
 
@@ -77,17 +84,17 @@ In Normal mode, the peer cursor highlights the character under it. In Insert mod
 
 | Command | Effect |
 | --- | --- |
-| `:TandemBuild` | Compile the Rust daemon in the installed plugin directory. |
+| `:TandemBuild` | Run a release build and verify the daemon in the installed plugin directory. |
 | `:TandemHost [IP:port]` | Offer the current named text buffer. Its contents at connection time include unsaved edits. |
 | `:TandemInvite[!]` | Display the local code when available, otherwise the full invitation. Add `!` to copy the full invitation. |
 | `:TandemJoin [code]` | Enter a six-digit local code or leave it out to get a hidden prompt. |
 | `:TandemJoin!` | Join from the system clipboard. |
 | `:TandemShare` | Add the current named buffer as host after connecting. |
 | `:TandemFiles` | Pick a shared buffer, including guest copies that opened in the background. |
-| `:TandemStatus` | Show connection, pending edits and the current shared filename. |
+| `:TandemStatus` | Show build progress or the connection, pending edits and current shared filename. |
 | `:TandemJump` | Go to the peer's cursor. |
 | `:TandemFollow` | Toggle following the peer. Entering insert mode or leaving the window stops following. |
-| `:TandemLeave` | Leave as guest or stop hosting. Keep all buffers. |
+| `:TandemLeave` | Cancel a queued session, leave as guest or stop hosting. Keep all buffers. |
 
 ## File safety and current limits
 
@@ -104,7 +111,6 @@ The Rust library uses [Yrs](https://github.com/y-crdt/y-crdt) to merge concurren
 To try a development checkout without installing it, run these commands from the repository root. For the guest, run the same Neovim command without the filename in another terminal.
 
 ```sh
-cargo build --release --locked
 nvim --clean --cmd "set runtimepath^=$PWD" demo.txt
 ```
 
@@ -117,4 +123,4 @@ cargo test --locked
 ./tests/run.sh
 ```
 
-The integration suite needs Bash, Python 3, GNU timeout and Neovim 0.13+. It runs two standalone JSON clients and pairs of headless editors, including a live Insert-mode test. By default it uses loopback TCP. Linux environments that prohibit socket binding can run `./tests/run.sh --pipes` to exercise the TLS and session code over named pipes. Set `TANDEMTYPE_PANELS` to a local nvim-panels checkout to run the cursor test with its file tree and buffer bar.
+The integration suite needs Bash, Python 3, GNU timeout and Neovim 0.13+. It checks automatic builds and runs two standalone JSON clients and pairs of headless editors, including a live Insert-mode test. By default it uses loopback TCP. Linux environments that prohibit socket binding can run `./tests/run.sh --pipes` to exercise the TLS and session code over named pipes. Set `TANDEMTYPE_PANELS` to a local nvim-panels checkout to run the cursor test with its file tree and buffer bar.

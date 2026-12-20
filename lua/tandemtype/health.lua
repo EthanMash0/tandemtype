@@ -7,15 +7,23 @@ function M.check()
     else
         vim.health.error('Requires Neovim 0.13 or later')
     end
-    local cmd = require('tandemtype').binary()
+    local daemon = require('tandemtype.daemon')
+    local cmd, expected = daemon.binary(), daemon.version()
+    if daemon.status() then
+        vim.health.info('Daemon ' .. expected .. ' • ' .. daemon.status())
+        return
+    end
+    if daemon.error then vim.health.error(daemon.error, { 'Retry with :TandemBuild' }) end
     if vim.fn.executable(cmd) == 1 then
-        local result = vim.system({ cmd, '--version' }, { text = true }):wait(2000)
-        local version = (result.stdout or ''):match('^tandemtype (%d+%.%d+%.%d+)')
-        if result.code ~= 0 or not version then
+        local ok, result = pcall(function()
+            return vim.system({ cmd, '--version' }, { text = true }):wait(3000)
+        end)
+        local version = ok and (result.stdout or ''):match('^tandemtype (%S+)')
+        if not version or result.code ~= 0 then
             vim.health.error('Could not verify the daemon version', { 'Run :TandemBuild or check setup({cmd=...})' })
-        elseif vim.version.lt(version, '0.2.0') then
-            vim.health.warn('Daemon ' .. version .. ' predates persistent hosting', {
-                'Run :TandemBuild and start a new session after the build finishes',
+        elseif version ~= expected then
+            vim.health.warn('Found daemon ' .. version .. ', expected ' .. expected, {
+                'Run :TandemBuild or update your custom executable',
             })
         else
             vim.health.ok('Daemon ' .. version .. ' at ' .. vim.fn.exepath(cmd))

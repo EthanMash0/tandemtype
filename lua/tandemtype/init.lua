@@ -1,43 +1,24 @@
 local api = vim.api
+local daemon = require('tandemtype.daemon')
 local presence = require('tandemtype.presence')
 local anchors = api.nvim_create_namespace('tandemtype.local_cursors')
 local M = {}
-local active
-local root = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h:h')
+local active, starting
 local options = { name = vim.env.USER or 'Guest', bind = '127.0.0.1:0' }
 
 function M.setup(opts)
     options = vim.tbl_extend('force', options, opts or {})
+    daemon.setup(options)
 end
 
-function M.binary()
-    if options.cmd then return options.cmd end
-    for _, build in ipairs({ 'release', 'debug' }) do
-        local path = vim.fs.joinpath(root, 'target', build, 'tandemtype')
-        if vim.fn.executable(path) == 1 then return path end
-    end
-    return 'tandemtype'
-end
+M.binary = daemon.binary
 
 local function notify(msg, level)
     vim.notify('TandemType • ' .. msg, level or vim.log.levels.INFO)
 end
 
-local building = false
 function M.build()
-    assert(not building, 'A build is already running')
-    assert(vim.fn.executable('cargo') == 1, 'Install Rust and Cargo to build TandemType')
-    vim.system({ 'cargo', 'build', '--release', '--locked' }, { cwd = root, text = true },
-        vim.schedule_wrap(function(result)
-            building = false
-            if result.code == 0 then
-                notify('Built the daemon. Run :checkhealth tandemtype to verify.')
-            else
-                notify('Build failed\n' .. (result.stderr or ''), vim.log.levels.ERROR)
-            end
-        end))
-    building = true
-    notify('Building the daemon…')
+    daemon.ensure(nil, true)
 end
 
 local function pending(s)
@@ -373,14 +354,11 @@ function M._event(channel, event)
     if not ok then abort(s, tostring(err)) end
 end
 
-local function start(host, arg)
-    assert(vim.fn.has('nvim-0.13') == 1, 'Requires Neovim 0.13+')
-    assert(not active, 'Use :TandemLeave before starting another session')
-    local buf = api.nvim_get_current_buf()
-    if host then assert(eligible(buf), 'Choose a named, editable text buffer') end
+local function launch(host, arg, buf)
     local cmd = M.binary()
     assert(vim.fn.executable(cmd) == 1, 'Run :TandemBuild or set setup({cmd=...})')
-    local s = { host = host, first = buf, path = api.nvim_buf_get_name(buf), docs = {}, buffers = {} }
+    local s = { host = host, docs = {}, buffers = {} }
+    if host then s.first, s.path = buf, api.nvim_buf_get_name(buf) end
     s.channel = vim.fn.jobstart({ cmd, 'nvim' }, {
         rpc = true,
         on_exit = function(_, code)
@@ -414,6 +392,26 @@ local function start(host, arg)
     send(s, { host and 'host' or 'join', s.channel, options.name, arg })
 end
 
+local function start(host, arg)
+    assert(vim.fn.has('nvim-0.13') == 1, 'Requires Neovim 0.13+')
+    assert(not active and not starting, 'Use :TandemLeave before starting another session')
+    local buf = api.nvim_get_current_buf()
+    if host then assert(eligible(buf), 'Choose a named, editable text buffer') end
+    -- Remember the chosen buffer even if the user changes windows while
+    -- Cargo is working. Never share a renamed or unloaded buffer.
+    local request = { path = api.nvim_buf_get_name(buf) }
+    starting = request
+    daemon.ensure(function(ok)
+        if starting ~= request then return end
+        starting = nil
+        if not ok then return end
+        if host and (not eligible(buf) or api.nvim_buf_get_name(buf) ~= request.path) then
+            return notify('Original buffer changed while waiting for the daemon', vim.log.levels.WARN)
+        end
+        launch(host, arg, buf)
+    end)
+end
+
 function M.host(address)
     start(true, address and address ~= '' and address or options.bind)
 end
@@ -428,6 +426,7 @@ function M.join(invitation)
 end
 
 function M.leave()
+    starting = nil
     local s = active
     if not s then return end
     for _, doc in ipairs(s.docs) do flush(s, doc) end
@@ -474,6 +473,10 @@ end
 
 function M.status()
     local s = active
+    if not s and daemon.status() then
+        return 'Daemon ' .. daemon.status() .. (starting and ' • session queued' or '')
+    end
+    if not s and daemon.error then return 'Daemon unavailable • :checkhealth tandemtype' end
     if not s then return 'Offline' end
     if not s.peer then return s.host and 'Waiting for guest' or 'Connecting' end
     local doc = s.buffers[api.nvim_get_current_buf()]
